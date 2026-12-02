@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { db, schema } from "@/lib/db";
+import { db, ensureDbReady, schema } from "@/lib/db";
 import { auth, comparePassword, hashPassword } from "@/lib/auth";
 import { logAuditEvent } from "@/lib/audit/logger";
 import { eq } from "drizzle-orm";
@@ -25,8 +25,9 @@ export async function GET() {
   const userId = (session.user as any).id;
   const userEmail = session.user.email?.toLowerCase();
 
-  if (process.env.DATABASE_URL && userEmail) {
+  if (userEmail) {
     try {
+      await ensureDbReady();
       const users = await db
         .select({
           id: schema.users.id,
@@ -77,12 +78,12 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    await ensureDbReady();
     const { name, currentPassword, newPassword } = parsed.data;
-    const userId = (session.user as any).id;
     const userEmail = session.user.email?.toLowerCase();
     const ip = req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip") || "127.0.0.1";
 
-    if (process.env.DATABASE_URL && userEmail) {
+    if (userEmail) {
       const users = await db
         .select()
         .from(schema.users)
@@ -121,10 +122,10 @@ export async function PATCH(req: NextRequest) {
 
           await logAuditEvent({
             actorType: "user",
-            actorId: u.id,
+            actorId: String(u.id),
             action: "USER_PROFILE_UPDATED",
             entityType: "user",
-            entityId: u.id,
+            entityId: String(u.id),
             details: { nameUpdated: !!updateValues.name, passwordUpdated: !!updateValues.passwordHash },
             ip,
           });

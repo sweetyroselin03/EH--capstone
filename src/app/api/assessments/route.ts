@@ -1,13 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { db, schema } from "@/lib/db";
+import { db, ensureDbReady, executeRawSql, schema } from "@/lib/db";
 import {
   coerceIdForType,
   getColumnDataType,
-  getRawSql,
   resolveDbUserIdByEmail,
 } from "@/lib/db/helpers";
-import { getMemoryStore } from "@/lib/db/memory-store";
 import { logAuditEvent } from "@/lib/audit/logger";
 import { assertInScope, normalizeScopeTargetInput, ScopeViolationError } from "@/lib/scope/guard";
 import { ASSESSMENT_MODES, TARGET_TYPES } from "@/lib/scope/constants";
@@ -49,22 +47,12 @@ export async function GET() {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 
-    if (process.env.DATABASE_URL) {
-      const allAssessments = await db
-        .select()
-        .from(schema.assessments)
-        .orderBy(desc(schema.assessments.createdAt));
-      return NextResponse.json({ success: true, data: allAssessments });
-    }
-
-    const store = getMemoryStore();
-    const sorted = [...store.assessments].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-    return NextResponse.json({
-      success: true,
-      data: sorted,
-    });
+    await ensureDbReady();
+    const allAssessments = await db
+      .select()
+      .from(schema.assessments)
+      .orderBy(desc(schema.assessments.createdAt));
+    return NextResponse.json({ success: true, data: allAssessments });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
   }
@@ -106,7 +94,6 @@ export async function POST(req: NextRequest) {
       parsed.data;
     requestedMode = mode;
 
-    // Normalize every target input (trim, lowercase hostnames, strip trailing dot, validate IP/CIDR via ipaddr.js)
     const normalizedTargets = targets.map((t) => {
       const norm = normalizeScopeTargetInput(t.type, t.value);
       return {
@@ -125,123 +112,84 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Validate every non-excluded target against Scope Guard before persisting
     for (const target of normalizedTargets) {
       if (!target.excluded) {
         await assertInScope(target.value, normalizedTargets, mode);
       }
     }
 
-    let createdId = crypto.randomUUID();
+    await ensureDbReady();
     const now = new Date();
-    let auditActorId: string | null = actorId;
+    const dbUserId = await resolveDbUserIdByEmail(actorEmail);
+    const ownerColType = await getColumnDataType("assessments", "owner_id");
+    const validOwnerId = coerceIdForType(dbUserId, ownerColType);
+    const auditActorId = dbUserId !== null ? String(dbUserId) : actorId;
 
-    if (process.env.DATABASE_URL) {
-      // Resolve user by email (safe for both uuid and integer users.id schemas)
-      const dbUserId = await resolveDbUserIdByEmail(actorEmail);
-      const ownerColType = await getColumnDataType("assessments", "owner_id");
-      const validOwnerId = coerceIdForType(dbUserId, ownerColType);
-      auditActorId = dbUserId !== null ? String(dbUserId) : actorId;
+    const targetsPayload = JSON.stringify(
+      normalizedTargets.map((t) => ({
+        type: t.type,
+        value: t.value,
+        criticality: t.criticality,
+        excluded: t.excluded,
+      }))
+    );
 
-      const rawSql = getRawSql();
-      if (!rawSql) {
-        throw new Error("Database connection is not configured.");
-      }
-
-      // Single atomic PostgreSQL CTE transaction: omits id so DB default (uuid or serial/integer) applies
-      const targetsPayload = JSON.stringify(
-        normalizedTargets.map((t) => ({
-          type: t.type,
-          value: t.value,
-          criticality: t.criticality,
-          excluded: t.excluded,
-        }))
-      );
-
-      const rows = (await rawSql(
-        `WITH inserted_assessment AS (
-          INSERT INTO assessments (
-            owner_id,
-            name,
-            mode,
-            status,
-            rules_of_engagement,
-            authorization_confirmed,
-            authorization_note,
-            created_at
-          )
-          VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7)
-          RETURNING id
-        ),
-        inserted_targets AS (
-          INSERT INTO scope_targets (
-            assessment_id,
-            type,
-            value,
-            criticality,
-            excluded,
-            verified
-          )
-          SELECT
-            inserted_assessment.id,
-            t.type,
-            t.value,
-            t.criticality,
-            t.excluded,
-            true
-          FROM inserted_assessment,
-          jsonb_to_recordset($8::jsonb) AS t(
-            type text,
-            value text,
-            criticality int,
-            excluded boolean
-          )
-        )
-        SELECT id FROM inserted_assessment`,
-        [
-          validOwnerId,
+    const rows = await executeRawSql<{ id: string | number }>(
+      `WITH inserted_assessment AS (
+        INSERT INTO assessments (
+          owner_id,
           name,
           mode,
-          rulesOfEngagement,
-          authorizationConfirmed,
-          authorizationNote,
-          now.toISOString(),
-          targetsPayload,
-        ]
-      )) as Array<{ id: string | number }>;
-
-      if (!rows[0]?.id && rows[0]?.id !== 0) {
-        throw new Error("Failed to persist assessment and scope targets.");
-      }
-      createdId = String(rows[0].id);
-    } else {
-      const store = getMemoryStore();
-      store.assessments.push({
-        id: createdId,
-        ownerId: actorId,
+          status,
+          rules_of_engagement,
+          authorization_confirmed,
+          authorization_note,
+          created_at
+        )
+        VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7)
+        RETURNING id
+      ),
+      inserted_targets AS (
+        INSERT INTO scope_targets (
+          assessment_id,
+          type,
+          value,
+          criticality,
+          excluded,
+          verified
+        )
+        SELECT
+          inserted_assessment.id,
+          t.type,
+          t.value,
+          t.criticality,
+          t.excluded,
+          true
+        FROM inserted_assessment,
+        jsonb_to_recordset($8::jsonb) AS t(
+          type text,
+          value text,
+          criticality int,
+          excluded boolean
+        )
+      )
+      SELECT id FROM inserted_assessment`,
+      [
+        validOwnerId,
         name,
-        status: "DRAFT",
         mode,
         rulesOfEngagement,
         authorizationConfirmed,
         authorizationNote,
-        startedAt: null,
-        finishedAt: null,
-        createdAt: now,
-      });
+        now.toISOString(),
+        targetsPayload,
+      ]
+    );
 
-      for (const t of normalizedTargets) {
-        store.scopeTargets.push({
-          id: crypto.randomUUID(),
-          assessmentId: createdId,
-          type: t.type,
-          value: t.value,
-          criticality: t.criticality,
-          excluded: t.excluded,
-          verified: true,
-        });
-      }
+    if (!rows[0]?.id && rows[0]?.id !== 0) {
+      throw new Error("Failed to persist assessment and scope targets.");
     }
+    const createdId = String(rows[0].id);
 
     await logAuditEvent({
       actorType: "user",

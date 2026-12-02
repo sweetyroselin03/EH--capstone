@@ -92,42 +92,29 @@ COMPLETED (or FAILED / CANCELLED)
 - npm 10+ or 11+
 - (Optional) Docker for running the local lab worker
 
-### Step 1: Clone and Install Dependencies
+### Step 1: Clone, Install Dependencies, and Run Setup
 ```bash
 git clone <your-repository-url>
 cd EH-CP
 npm install
+npm run setup
 ```
+`npm run setup` creates `.env.local` from `.env.example` with safe defaults (`AUTH_SECRET` generated, `ADMIN_EMAIL=admin@aeha.local`, `ADMIN_PASSWORD=Admin@12345`, `DEFAULT_MODE=demo`), applies Drizzle SQL migrations, seeds the demo dataset, and prints login credentials.
 
-### Step 2: Configure Environment Variables
-Copy `.env.example` to `.env.local`:
-```bash
-cp .env.example .env.local
-```
-Key defaults provided in `.env.example`:
-- `AUTH_SECRET`: Random 32+ character string
-- `ADMIN_EMAIL`: `admin@aeha.local`
-- `ADMIN_PASSWORD`: `AdminSecurePassword123!`
-- `DEFAULT_MODE`: `demo`
-
-*(Note: If `DATABASE_URL` is omitted, the application runs in offline demo mode using memory caches for instant exploration!)*
+### Step 2: Database Choice (Neon or Embedded PGlite)
+- **Production / Vercel:** Set `DATABASE_URL` to your Neon Serverless PostgreSQL URL.
+- **Local Zero-Dependency Run:** Leave `DATABASE_URL=""` empty (the default created by `npm run setup`). AEHA automatically uses **PGlite** (`@electric-sql/pglite`), an embedded local PostgreSQL engine persisted in `./.aeha-pglite`, requiring zero Docker or external Postgres installation.
 
 ### Step 3: Run the Test Suite
 ```bash
 npm run test
 ```
-Runs 32 comprehensive Vitest unit tests covering:
-- Scope Guard & Private IP rejection (11 tests)
-- Risk Scorer & Multi-factor weighting (4 tests)
-- AI Engine, Deduplication & False-positive triage (4 tests)
-- Cryptographic SHA-256 Audit Chain & Tamper Detection (3 tests)
-- Password validation, Rate limiter, Token hashing & RBAC permissions (10 tests)
 
 ### Step 4: Run the Development Server
 ```bash
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Open [http://localhost:3000/login](http://localhost:3000/login) in your browser (`admin@aeha.local` / `Admin@12345`).
 
 ---
 
@@ -212,8 +199,8 @@ This starts:
 ## 8. Demo Accounts & Acceptance Testing Checklist
 
 ### Pre-configured Credentials
-- **Admin Role:** `admin@aeha.local` / `AdminSecurePassword123!`
-- **Analyst Role:** `analyst@aeha.local` / `AnalystSecurePassword123!`
+- **Admin Role:** `admin@aeha.local` / `Admin@12345`
+- **Analyst Role:** `analyst@aeha.local` / `Analyst@12345`
 
 ### Acceptance Checklist
 - [x] **`npm run test`**: 32 unit tests pass covering scope guard, risk formula, AI triage, onboarding validations, and SHA-256 hash chaining.

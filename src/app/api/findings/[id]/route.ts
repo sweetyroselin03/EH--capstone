@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db, schema } from "@/lib/db";
-import { getMemoryStore } from "@/lib/db/memory-store";
+import { db, ensureDbReady, schema } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { eq } from "drizzle-orm";
 
@@ -15,64 +14,43 @@ export async function GET(
     }
 
     const { id } = await params;
+    await ensureDbReady();
 
-    if (process.env.DATABASE_URL) {
-      const [finding] = await db
-        .select()
-        .from(schema.findings)
-        .where(eq(schema.findings.id, id))
-        .limit(1);
+    const [finding] = await db
+      .select()
+      .from(schema.findings)
+      .where(eq(schema.findings.id, id))
+      .limit(1);
 
-      if (!finding) {
-        return NextResponse.json({ success: false, error: "Finding not found" }, { status: 404 });
-      }
-
-      const [asset] = await db
-        .select()
-        .from(schema.assets)
-        .where(eq(schema.assets.id, finding.assetId))
-        .limit(1);
-
-      const [riskScore] = await db
-        .select()
-        .from(schema.riskScores)
-        .where(eq(schema.riskScores.findingId, finding.id))
-        .limit(1);
-
-      const [remediation] = await db
-        .select()
-        .from(schema.remediations)
-        .where(eq(schema.remediations.findingId, finding.id))
-        .limit(1);
-
-      return NextResponse.json({
-        success: true,
-        data: {
-          ...finding,
-          asset: asset || null,
-          riskScore: riskScore || null,
-          remediation: remediation || null,
-        },
-      });
-    }
-
-    const store = getMemoryStore();
-    const finding = store.findings.find((f) => f.id === id);
     if (!finding) {
       return NextResponse.json({ success: false, error: "Finding not found" }, { status: 404 });
     }
 
-    const asset = store.assets.find((a) => a.id === finding.assetId) || null;
-    const riskScore = store.riskScores.find((r) => r.findingId === finding.id) || null;
-    const remediation = store.remediations.find((r) => r.findingId === finding.id) || null;
+    const [asset] = await db
+      .select()
+      .from(schema.assets)
+      .where(eq(schema.assets.id, finding.assetId))
+      .limit(1);
+
+    const [riskScore] = await db
+      .select()
+      .from(schema.riskScores)
+      .where(eq(schema.riskScores.findingId, finding.id))
+      .limit(1);
+
+    const [remediation] = await db
+      .select()
+      .from(schema.remediations)
+      .where(eq(schema.remediations.findingId, finding.id))
+      .limit(1);
 
     return NextResponse.json({
       success: true,
       data: {
         ...finding,
-        asset,
-        riskScore,
-        remediation,
+        asset: asset || null,
+        riskScore: riskScore || null,
+        remediation: remediation || null,
       },
     });
   } catch (err: any) {

@@ -54,10 +54,10 @@ export default function LoginPage() {
   const fillCredentials = (role: "admin" | "analyst") => {
     if (role === "admin") {
       setEmail("admin@aeha.local");
-      setPassword("AdminSecurePassword123!");
+      setPassword("Admin@12345");
     } else {
       setEmail("analyst@aeha.local");
-      setPassword("AnalystSecurePassword123!");
+      setPassword("Analyst@12345");
     }
   };
 

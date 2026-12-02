@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db, schema } from "@/lib/db";
+import { db, ensureDbReady, schema } from "@/lib/db";
 import { eq } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
@@ -11,11 +11,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    if (!process.env.DATABASE_URL) {
-      return NextResponse.json({ job: null, message: "No worker jobs available" });
-    }
-
-    // Query queued jobs intended for worker execution
+    await ensureDbReady();
     const [queuedJob] = await db
       .select()
       .from(schema.jobs)
@@ -26,7 +22,6 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ job: null });
     }
 
-    // Mark running and locked
     await db
       .update(schema.jobs)
       .set({

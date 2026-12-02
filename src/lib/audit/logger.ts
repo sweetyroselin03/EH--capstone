@@ -1,4 +1,4 @@
-import { db, schema } from "../db";
+import { db, ensureDbReady, schema } from "../db";
 import { coerceIdForType, getColumnDataType } from "../db/helpers";
 import { desc } from "drizzle-orm";
 import { computeAuditHash, GENESIS_HASH, AuditEntryData, AuditLogRow } from "./hasher";
@@ -24,28 +24,23 @@ export async function logAuditEvent(
 
   let actorIdForRecord: string | null = data.actorId ? String(data.actorId) : null;
 
-  if (process.env.DATABASE_URL && actorIdForRecord) {
-    const actorColType = await getColumnDataType("audit_logs", "actor_id");
-    const coerced = coerceIdForType(actorIdForRecord, actorColType);
-    actorIdForRecord = coerced !== null ? String(coerced) : null;
-  }
-
   try {
-    if (process.env.DATABASE_URL) {
-      const latest = await db
-        .select()
-        .from(schema.auditLogs)
-        .orderBy(desc(schema.auditLogs.ts))
-        .limit(1);
+    await ensureDbReady();
+    if (actorIdForRecord) {
+      const actorColType = await getColumnDataType("audit_logs", "actor_id");
+      const coerced = coerceIdForType(actorIdForRecord, actorColType);
+      actorIdForRecord = coerced !== null ? String(coerced) : null;
+    }
 
-      if (latest && latest.length > 0 && latest[0].hash) {
-        prevHash = latest[0].hash;
-        lastTsMs = new Date(latest[0].ts).getTime();
-      }
-    } else if (memoryAuditLog.length > 0) {
-      const last = memoryAuditLog[memoryAuditLog.length - 1];
-      prevHash = last.hash;
-      lastTsMs = new Date(last.ts).getTime();
+    const latest = await db
+      .select()
+      .from(schema.auditLogs)
+      .orderBy(desc(schema.auditLogs.ts))
+      .limit(1);
+
+    if (latest && latest.length > 0 && latest[0].hash) {
+      prevHash = latest[0].hash;
+      lastTsMs = new Date(latest[0].ts).getTime();
     }
   } catch (err) {
     console.warn("Could not fetch previous audit hash; defaulting to genesis/memory:", err);
@@ -90,25 +85,24 @@ export async function logAuditEvent(
   };
 
   try {
-    if (process.env.DATABASE_URL) {
-      const inserted = await db
-        .insert(schema.auditLogs)
-        .values({
-          ts: tsDate,
-          actorId: actorIdForRecord as any,
-          actorType: entry.actorType,
-          action: entry.action,
-          entityType: entry.entityType,
-          entityId: entry.entityId,
-          details: entry.details,
-          ip: entry.ip,
-          prevHash: entry.prevHash,
-          hash: entry.hash,
-        })
-        .returning({ id: schema.auditLogs.id });
-      if (inserted[0]?.id !== undefined) {
-        entry.id = String(inserted[0].id);
-      }
+    await ensureDbReady();
+    const inserted = await db
+      .insert(schema.auditLogs)
+      .values({
+        ts: tsDate,
+        actorId: actorIdForRecord as any,
+        actorType: entry.actorType,
+        action: entry.action,
+        entityType: entry.entityType,
+        entityId: entry.entityId,
+        details: entry.details,
+        ip: entry.ip,
+        prevHash: entry.prevHash,
+        hash: entry.hash,
+      })
+      .returning({ id: schema.auditLogs.id });
+    if (inserted[0]?.id !== undefined) {
+      entry.id = String(inserted[0].id);
     }
   } catch (err) {
     console.warn("Database insert for audit log failed; stored in memory fallback:", err);
@@ -121,21 +115,18 @@ export async function logAuditEvent(
 export async function getAuditLogs(): Promise<AuditLogRow[]> {
   const memoryAuditLog = getAuditBuffer();
   try {
-    if (process.env.DATABASE_URL) {
-      const rows = await db
-        .select()
-        .from(schema.auditLogs)
-        .orderBy(schema.auditLogs.ts);
-      if (rows.length > 0) {
-        return rows.map((r) => ({
-          ...r,
-          id: String(r.id),
-          actorId: r.actorId !== null && r.actorId !== undefined ? String(r.actorId) : null,
-          actorType: r.actorType as "user" | "system" | "worker" | "ai",
-          details: (r.details as Record<string, any>) || {},
-        }));
-      }
-    }
+    await ensureDbReady();
+    const rows = await db
+      .select()
+      .from(schema.auditLogs)
+      .orderBy(schema.auditLogs.ts);
+    return rows.map((r) => ({
+      ...r,
+      id: String(r.id),
+      actorId: r.actorId !== null && r.actorId !== undefined ? String(r.actorId) : null,
+      actorType: r.actorType as "user" | "system" | "worker" | "ai",
+      details: (r.details as Record<string, any>) || {},
+    }));
   } catch (err) {
     console.warn("Could not query database audit logs; returning memory logs:", err);
   }

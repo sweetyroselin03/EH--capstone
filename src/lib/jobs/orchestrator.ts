@@ -1,5 +1,4 @@
-import { db, schema } from "../db";
-import { getMemoryStore } from "../db/memory-store";
+import { db, ensureDbReady, schema } from "../db";
 import { eq, inArray } from "drizzle-orm";
 import { assertInScope, ScopeViolationError } from "../scope/guard";
 import { AssessmentMode } from "../scope/constants";
@@ -31,30 +30,20 @@ export interface JobExecutionResult {
   data?: any;
 }
 
-/**
- * Loads assessment and scope targets from Postgres or in-memory fallback store.
- */
 async function loadAssessmentAndTargets(assessmentId: string) {
-  if (process.env.DATABASE_URL) {
-    const res = await db
-      .select()
-      .from(schema.assessments)
-      .where(eq(schema.assessments.id, assessmentId));
-    if (res.length === 0) return null;
+  await ensureDbReady();
+  const res = await db
+    .select()
+    .from(schema.assessments)
+    .where(eq(schema.assessments.id, assessmentId));
+  if (res.length === 0) return null;
 
-    const targets = await db
-      .select()
-      .from(schema.scopeTargets)
-      .where(eq(schema.scopeTargets.assessmentId, assessmentId));
+  const targets = await db
+    .select()
+    .from(schema.scopeTargets)
+    .where(eq(schema.scopeTargets.assessmentId, assessmentId));
 
-    return { assessment: res[0], targets };
-  }
-
-  const store = getMemoryStore();
-  const assessment = store.assessments.find((a) => a.id === assessmentId);
-  if (!assessment) return null;
-  const targets = store.scopeTargets.filter((t) => t.assessmentId === assessmentId);
-  return { assessment, targets };
+  return { assessment: res[0], targets };
 }
 
 async function updateAssessmentStatus(
@@ -62,74 +51,44 @@ async function updateAssessmentStatus(
   status: string,
   extra: { startedAt?: Date; finishedAt?: Date } = {}
 ) {
-  if (process.env.DATABASE_URL) {
-    await db
-      .update(schema.assessments)
-      .set({ status, ...extra })
-      .where(eq(schema.assessments.id, assessmentId));
-    return;
-  }
-
-  const store = getMemoryStore();
-  const assessment = store.assessments.find((a) => a.id === assessmentId);
-  if (assessment) {
-    assessment.status = status;
-    if (extra.startedAt) assessment.startedAt = extra.startedAt;
-    if (extra.finishedAt) assessment.finishedAt = extra.finishedAt;
-  }
+  await ensureDbReady();
+  await db
+    .update(schema.assessments)
+    .set({ status, ...extra })
+    .where(eq(schema.assessments.id, assessmentId));
 }
 
-/**
- * Checks whether all sensitive approvals for an assessment have a decision.
- */
 async function getAssessmentApprovalSummary(assessmentId: string) {
-  if (process.env.DATABASE_URL) {
-    const assessmentFindings = await db
-      .select({ id: schema.findings.id })
-      .from(schema.findings)
-      .where(eq(schema.findings.assessmentId, assessmentId));
+  await ensureDbReady();
+  const assessmentFindings = await db
+    .select({ id: schema.findings.id })
+    .from(schema.findings)
+    .where(eq(schema.findings.assessmentId, assessmentId));
 
-    const findingIds = assessmentFindings.map((f) => f.id);
-    if (findingIds.length === 0) {
-      return { totalSensitive: 0, pendingCount: 0 };
-    }
-
-    const assessmentRems = await db
-      .select()
-      .from(schema.remediations)
-      .where(inArray(schema.remediations.findingId, findingIds));
-
-    const sensitiveRemIds = assessmentRems.filter((r) => r.isSensitive).map((r) => r.id);
-    if (sensitiveRemIds.length === 0) {
-      return { totalSensitive: 0, pendingCount: 0 };
-    }
-
-    const approvalRows = await db
-      .select()
-      .from(schema.approvals)
-      .where(inArray(schema.approvals.remediationId, sensitiveRemIds));
-
-    const pendingCount = approvalRows.filter((a) => !a.decision).length;
-    return { totalSensitive: sensitiveRemIds.length, pendingCount };
+  const findingIds = assessmentFindings.map((f) => f.id);
+  if (findingIds.length === 0) {
+    return { totalSensitive: 0, pendingCount: 0 };
   }
 
-  const store = getMemoryStore();
-  const findingIds = new Set(
-    store.findings.filter((f) => f.assessmentId === assessmentId).map((f) => f.id)
-  );
-  const sensitiveRemIds = store.remediations
-    .filter((r) => findingIds.has(r.findingId) && r.isSensitive)
-    .map((r) => r.id);
-  const approvalRows = store.approvals.filter((a) => sensitiveRemIds.includes(a.remediationId));
+  const assessmentRems = await db
+    .select()
+    .from(schema.remediations)
+    .where(inArray(schema.remediations.findingId, findingIds));
+
+  const sensitiveRemIds = assessmentRems.filter((r) => r.isSensitive).map((r) => r.id);
+  if (sensitiveRemIds.length === 0) {
+    return { totalSensitive: 0, pendingCount: 0 };
+  }
+
+  const approvalRows = await db
+    .select()
+    .from(schema.approvals)
+    .where(inArray(schema.approvals.remediationId, sensitiveRemIds));
+
   const pendingCount = approvalRows.filter((a) => !a.decision).length;
   return { totalSensitive: sensitiveRemIds.length, pendingCount };
 }
 
-/**
- * Runs reassessment verification for a given assessment:
- * - Findings with remediations marked "done" or "verified" become "resolved" (and remediation "verified")
- * - Findings with rejected or undone remediations (when previously remediating/resolved/rejected) become "reopened"
- */
 export async function runReassessment(assessmentId: string): Promise<JobExecutionResult> {
   const loaded = await loadAssessmentAndTargets(assessmentId);
   if (!loaded) {
@@ -145,68 +104,44 @@ export async function runReassessment(assessmentId: string): Promise<JobExecutio
   let resolvedCount = 0;
   let reopenedCount = 0;
 
-  if (process.env.DATABASE_URL) {
-    const assessmentFindings = await db
+  const assessmentFindings = await db
+    .select()
+    .from(schema.findings)
+    .where(eq(schema.findings.assessmentId, assessmentId));
+
+  const findingIds = assessmentFindings.map((f) => f.id);
+  if (findingIds.length > 0) {
+    const assessmentRems = await db
       .select()
-      .from(schema.findings)
-      .where(eq(schema.findings.assessmentId, assessmentId));
+      .from(schema.remediations)
+      .where(inArray(schema.remediations.findingId, findingIds));
 
-    const findingIds = assessmentFindings.map((f) => f.id);
-    if (findingIds.length > 0) {
-      const assessmentRems = await db
-        .select()
-        .from(schema.remediations)
-        .where(inArray(schema.remediations.findingId, findingIds));
-
-      const remByFinding = new Map(assessmentRems.map((r) => [r.findingId, r]));
-
-      for (const finding of assessmentFindings) {
-        if (finding.status === "false_positive" || finding.status === "accepted") continue;
-        const rem = remByFinding.get(finding.id);
-        if (!rem) continue;
-
-        if (rem.status === "done" || rem.status === "verified") {
-          await db
-            .update(schema.findings)
-            .set({ status: "resolved" })
-            .where(eq(schema.findings.id, finding.id));
-          await db
-            .update(schema.remediations)
-            .set({ status: "verified" })
-            .where(eq(schema.remediations.id, rem.id));
-          resolvedCount++;
-        } else if (
-          rem.status === "rejected" ||
-          finding.status === "resolved" ||
-          finding.status === "remediating"
-        ) {
-          await db
-            .update(schema.findings)
-            .set({ status: "reopened" })
-            .where(eq(schema.findings.id, finding.id));
-          reopenedCount++;
-        }
-      }
-    }
-  } else {
-    const store = getMemoryStore();
-    const assessmentFindings = store.findings.filter((f) => f.assessmentId === assessmentId);
+    const remByFinding = new Map(assessmentRems.map((r) => [r.findingId, r]));
 
     for (const finding of assessmentFindings) {
       if (finding.status === "false_positive" || finding.status === "accepted") continue;
-      const rem = store.remediations.find((r) => r.findingId === finding.id);
+      const rem = remByFinding.get(finding.id);
       if (!rem) continue;
 
       if (rem.status === "done" || rem.status === "verified") {
-        finding.status = "resolved";
-        rem.status = "verified";
+        await db
+          .update(schema.findings)
+          .set({ status: "resolved" })
+          .where(eq(schema.findings.id, finding.id));
+        await db
+          .update(schema.remediations)
+          .set({ status: "verified" })
+          .where(eq(schema.remediations.id, rem.id));
         resolvedCount++;
       } else if (
         rem.status === "rejected" ||
         finding.status === "resolved" ||
         finding.status === "remediating"
       ) {
-        finding.status = "reopened";
+        await db
+          .update(schema.findings)
+          .set({ status: "reopened" })
+          .where(eq(schema.findings.id, finding.id));
         reopenedCount++;
       }
     }
@@ -234,9 +169,6 @@ export async function runReassessment(assessmentId: string): Promise<JobExecutio
   };
 }
 
-/**
- * Advances an assessment state machine by one step (<10 seconds execution).
- */
 export async function advanceAssessmentJob(assessmentId: string): Promise<JobExecutionResult> {
   const loaded = await loadAssessmentAndTargets(assessmentId);
 
@@ -296,58 +228,29 @@ export async function advanceAssessmentJob(assessmentId: string): Promise<JobExe
       await updateAssessmentStatus(assessmentId, "RECON");
       const discoveredAssets = await scanner.discover(targets);
 
-      if (process.env.DATABASE_URL) {
-        for (const ast of discoveredAssets) {
-          const [savedAsset] = await db
-            .insert(schema.assets)
-            .values({
-              assessmentId,
-              hostname: ast.hostname,
-              ip: ast.ip,
-              osGuess: ast.osGuess,
-              criticality: ast.criticality,
-              exposure: ast.exposure,
-            })
-            .returning();
-
-          if (ast.services && ast.services.length > 0) {
-            for (const s of ast.services) {
-              await db.insert(schema.services).values({
-                assetId: savedAsset.id,
-                port: s.port,
-                protocol: s.protocol,
-                name: s.name,
-                product: s.product,
-                version: s.version,
-              });
-            }
-          }
-        }
-      } else {
-        const store = getMemoryStore();
-        for (const ast of discoveredAssets) {
-          const assetId = crypto.randomUUID();
-          store.assets.push({
-            id: assetId,
+      for (const ast of discoveredAssets) {
+        const [savedAsset] = await db
+          .insert(schema.assets)
+          .values({
             assessmentId,
-            hostname: ast.hostname || null,
+            hostname: ast.hostname,
             ip: ast.ip,
-            osGuess: ast.osGuess || null,
+            osGuess: ast.osGuess,
             criticality: ast.criticality,
             exposure: ast.exposure,
-          });
-          if (ast.services && ast.services.length > 0) {
-            for (const s of ast.services) {
-              store.services.push({
-                id: crypto.randomUUID(),
-                assetId,
-                port: s.port,
-                protocol: s.protocol,
-                name: s.name,
-                product: s.product || null,
-                version: s.version || null,
-              });
-            }
+          })
+          .returning();
+
+        if (ast.services && ast.services.length > 0) {
+          for (const s of ast.services) {
+            await db.insert(schema.services).values({
+              assetId: savedAsset.id,
+              port: s.port,
+              protocol: s.protocol,
+              name: s.name,
+              product: s.product,
+              version: s.version,
+            });
           }
         }
       }
@@ -371,49 +274,24 @@ export async function advanceAssessmentJob(assessmentId: string): Promise<JobExe
 
     // 3. SCANNING -> ANALYZING
     if (currentStatus === "SCANNING") {
-      let currentAssets: NormalizedAsset[] = [];
+      const dbAssets = await db
+        .select()
+        .from(schema.assets)
+        .where(eq(schema.assets.assessmentId, assessmentId));
 
-      if (process.env.DATABASE_URL) {
-        const dbAssets = await db
-          .select()
-          .from(schema.assets)
-          .where(eq(schema.assets.assessmentId, assessmentId));
-
-        currentAssets = await Promise.all(
-          dbAssets.map(async (a) => {
-            const svcs = await db
-              .select()
-              .from(schema.services)
-              .where(eq(schema.services.assetId, a.id));
-            return {
-              id: a.id,
-              hostname: a.hostname || undefined,
-              ip: a.ip,
-              criticality: a.criticality,
-              exposure: a.exposure as any,
-              services: svcs.map((s) => ({
-                id: s.id,
-                port: s.port,
-                protocol: s.protocol,
-                name: s.name,
-                product: s.product || undefined,
-                version: s.version || undefined,
-              })),
-            };
-          })
-        );
-      } else {
-        const store = getMemoryStore();
-        const memAssets = store.assets.filter((a) => a.assessmentId === assessmentId);
-        currentAssets = memAssets.map((a) => ({
-          id: a.id,
-          hostname: a.hostname || undefined,
-          ip: a.ip,
-          criticality: a.criticality,
-          exposure: a.exposure as any,
-          services: store.services
-            .filter((s) => s.assetId === a.id)
-            .map((s) => ({
+      let currentAssets: NormalizedAsset[] = await Promise.all(
+        dbAssets.map(async (a) => {
+          const svcs = await db
+            .select()
+            .from(schema.services)
+            .where(eq(schema.services.assetId, a.id));
+          return {
+            id: a.id,
+            hostname: a.hostname || undefined,
+            ip: a.ip,
+            criticality: a.criticality,
+            exposure: a.exposure as any,
+            services: svcs.map((s) => ({
               id: s.id,
               port: s.port,
               protocol: s.protocol,
@@ -421,70 +299,34 @@ export async function advanceAssessmentJob(assessmentId: string): Promise<JobExe
               product: s.product || undefined,
               version: s.version || undefined,
             })),
-        }));
-      }
+          };
+        })
+      );
 
       if (currentAssets.length === 0) {
         currentAssets = await scanner.discover(targets);
       }
 
       const scanFindings = await scanner.scan(currentAssets, targets);
+      const assetMap = new Map(dbAssets.map((a) => [a.ip, a.id]));
 
-      if (process.env.DATABASE_URL) {
-        const dbAssets = await db
-          .select()
-          .from(schema.assets)
-          .where(eq(schema.assets.assessmentId, assessmentId));
-        const assetMap = new Map(dbAssets.map((a) => [a.ip, a.id]));
-
-        for (const f of scanFindings) {
-          const matchedAssetId = assetMap.get(f.assetIp) || dbAssets[0]?.id;
-          if (matchedAssetId) {
-            await db.insert(schema.findings).values({
-              assessmentId,
-              assetId: matchedAssetId,
-              source: f.source,
-              sourceId: f.sourceId,
-              title: f.title,
-              description: f.description,
-              cwe: f.cwe,
-              cve: f.cve,
-              cvss: f.cvss,
-              severity: f.severity,
-              evidence: f.evidence,
-              status: "open",
-            });
-          }
-        }
-      } else {
-        const store = getMemoryStore();
-        const memAssets = store.assets.filter((a) => a.assessmentId === assessmentId);
-        const assetMap = new Map(memAssets.map((a) => [a.ip, a.id]));
-
-        for (const f of scanFindings) {
-          const matchedAssetId = assetMap.get(f.assetIp) || memAssets[0]?.id;
-          if (matchedAssetId) {
-            store.findings.push({
-              id: crypto.randomUUID(),
-              assessmentId,
-              assetId: matchedAssetId,
-              serviceId: null,
-              source: f.source,
-              sourceId: f.sourceId || null,
-              title: f.title,
-              description: f.description,
-              cwe: f.cwe || null,
-              cve: f.cve || null,
-              cvss: f.cvss ?? 0,
-              severity: f.severity,
-              evidence: f.evidence || {},
-              status: "open",
-              duplicateOf: null,
-              fpProbability: 0,
-              aiConfidence: 0,
-              createdAt: new Date(),
-            });
-          }
+      for (const f of scanFindings) {
+        const matchedAssetId = assetMap.get(f.assetIp) || dbAssets[0]?.id;
+        if (matchedAssetId) {
+          await db.insert(schema.findings).values({
+            assessmentId,
+            assetId: matchedAssetId,
+            source: f.source,
+            sourceId: f.sourceId,
+            title: f.title,
+            description: f.description,
+            cwe: f.cwe,
+            cve: f.cve,
+            cvss: f.cvss,
+            severity: f.severity,
+            evidence: f.evidence,
+            status: "open",
+          });
         }
       }
 
@@ -507,14 +349,15 @@ export async function advanceAssessmentJob(assessmentId: string): Promise<JobExe
 
     // 4. ANALYZING -> AWAITING_APPROVAL | REMEDIATING
     if (currentStatus === "ANALYZING") {
-      const store = getMemoryStore();
-      const rawFindings = process.env.DATABASE_URL
-        ? await db.select().from(schema.findings).where(eq(schema.findings.assessmentId, assessmentId))
-        : store.findings.filter((f) => f.assessmentId === assessmentId);
+      const rawFindings = await db
+        .select()
+        .from(schema.findings)
+        .where(eq(schema.findings.assessmentId, assessmentId));
 
-      const rawAssets = process.env.DATABASE_URL
-        ? await db.select().from(schema.assets).where(eq(schema.assets.assessmentId, assessmentId))
-        : store.assets.filter((a) => a.assessmentId === assessmentId);
+      const rawAssets = await db
+        .select()
+        .from(schema.assets)
+        .where(eq(schema.assets.assessmentId, assessmentId));
 
       const assetMap = new Map(rawAssets.map((a) => [a.id, a]));
 
@@ -574,130 +417,66 @@ export async function advanceAssessmentJob(assessmentId: string): Promise<JobExe
 
         computedScores.push({ findingId: finding.id, score: riskResult.score });
 
-        if (process.env.DATABASE_URL) {
-          await db
-            .update(schema.findings)
-            .set({
-              status,
-              fpProbability: evalResult.classification.fpProbability,
-              aiConfidence: evalResult.classification.confidence,
-              duplicateOf: dupPrimaryId,
-            })
-            .where(eq(schema.findings.id, finding.id));
+        await db
+          .update(schema.findings)
+          .set({
+            status,
+            fpProbability: evalResult.classification.fpProbability,
+            aiConfidence: evalResult.classification.confidence,
+            duplicateOf: dupPrimaryId,
+          })
+          .where(eq(schema.findings.id, finding.id));
 
-          await db
-            .insert(schema.riskScores)
+        await db
+          .insert(schema.riskScores)
+          .values({
+            findingId: finding.id,
+            score: riskResult.score,
+            severityComponent: riskResult.severityComponent,
+            exposureComponent: riskResult.exposureComponent,
+            criticalityComponent: riskResult.criticalityComponent,
+            rank: 1,
+            explanation: riskResult.explanation,
+          })
+          .onConflictDoUpdate({
+            target: schema.riskScores.findingId,
+            set: {
+              score: riskResult.score,
+              severityComponent: riskResult.severityComponent,
+              exposureComponent: riskResult.exposureComponent,
+              criticalityComponent: riskResult.criticalityComponent,
+              explanation: riskResult.explanation,
+            },
+          });
+
+        if (!evalResult.classification.isFalsePositive && !isDup) {
+          const [savedRemediation] = await db
+            .insert(schema.remediations)
             .values({
-              findingId: finding.id,
-              score: riskResult.score,
-              severityComponent: riskResult.severityComponent,
-              exposureComponent: riskResult.exposureComponent,
-              criticalityComponent: riskResult.criticalityComponent,
-              rank: 1,
-              explanation: riskResult.explanation,
-            })
-            .onConflictDoUpdate({
-              target: schema.riskScores.findingId,
-              set: {
-                score: riskResult.score,
-                severityComponent: riskResult.severityComponent,
-                exposureComponent: riskResult.exposureComponent,
-                criticalityComponent: riskResult.criticalityComponent,
-                explanation: riskResult.explanation,
-              },
-            });
-
-          if (!evalResult.classification.isFalsePositive && !isDup) {
-            const [savedRemediation] = await db
-              .insert(schema.remediations)
-              .values({
-                findingId: finding.id,
-                title: evalResult.remediation.title,
-                steps: evalResult.remediation.steps,
-                actionType: evalResult.remediation.actionType,
-                isSensitive: evalResult.remediation.isSensitive,
-                status: evalResult.remediation.isSensitive ? "pending_approval" : "proposed",
-              })
-              .returning();
-
-            if (evalResult.remediation.isSensitive) {
-              hasSensitiveRemediation = true;
-              await db.insert(schema.approvals).values({
-                remediationId: savedRemediation.id,
-              });
-            }
-          }
-        } else {
-          const memFinding = store.findings.find((f) => f.id === finding.id);
-          if (memFinding) {
-            memFinding.status = status;
-            memFinding.fpProbability = evalResult.classification.fpProbability;
-            memFinding.aiConfidence = evalResult.classification.confidence;
-            memFinding.duplicateOf = dupPrimaryId;
-          }
-
-          const existingRisk = store.riskScores.find((r) => r.findingId === finding.id);
-          if (existingRisk) {
-            existingRisk.score = riskResult.score;
-            existingRisk.severityComponent = riskResult.severityComponent;
-            existingRisk.exposureComponent = riskResult.exposureComponent;
-            existingRisk.criticalityComponent = riskResult.criticalityComponent;
-            existingRisk.explanation = riskResult.explanation;
-          } else {
-            store.riskScores.push({
-              id: crypto.randomUUID(),
-              findingId: finding.id,
-              score: riskResult.score,
-              severityComponent: riskResult.severityComponent,
-              exposureComponent: riskResult.exposureComponent,
-              criticalityComponent: riskResult.criticalityComponent,
-              rank: 1,
-              explanation: riskResult.explanation,
-            });
-          }
-
-          if (!evalResult.classification.isFalsePositive && !isDup) {
-            const remId = crypto.randomUUID();
-            store.remediations.push({
-              id: remId,
               findingId: finding.id,
               title: evalResult.remediation.title,
               steps: evalResult.remediation.steps,
               actionType: evalResult.remediation.actionType,
               isSensitive: evalResult.remediation.isSensitive,
               status: evalResult.remediation.isSensitive ? "pending_approval" : "proposed",
-              assignedTo: null,
-            });
+            })
+            .returning();
 
-            if (evalResult.remediation.isSensitive) {
-              hasSensitiveRemediation = true;
-              store.approvals.push({
-                id: crypto.randomUUID(),
-                remediationId: remId,
-                requestedAt: new Date(),
-                decidedBy: null,
-                decision: null,
-                reason: null,
-                decidedAt: null,
-              });
-            }
+          if (evalResult.remediation.isSensitive) {
+            hasSensitiveRemediation = true;
+            await db.insert(schema.approvals).values({
+              remediationId: savedRemediation.id,
+            });
           }
         }
       }
 
-      // Update numeric rank based on descending score
       computedScores.sort((a, b) => b.score - a.score);
       for (let i = 0; i < computedScores.length; i++) {
-        const { findingId } = computedScores[i];
-        if (process.env.DATABASE_URL) {
-          await db
-            .update(schema.riskScores)
-            .set({ rank: i + 1 })
-            .where(eq(schema.riskScores.findingId, findingId));
-        } else {
-          const r = store.riskScores.find((rs) => rs.findingId === findingId);
-          if (r) r.rank = i + 1;
-        }
+        await db
+          .update(schema.riskScores)
+          .set({ rank: i + 1 })
+          .where(eq(schema.riskScores.findingId, computedScores[i].findingId));
       }
 
       await logAuditEvent({
@@ -724,7 +503,7 @@ export async function advanceAssessmentJob(assessmentId: string): Promise<JobExe
       };
     }
 
-    // 5. AWAITING_APPROVAL: Do NOT skip until all sensitive approvals are decided
+    // 5. AWAITING_APPROVAL
     if (currentStatus === "AWAITING_APPROVAL") {
       const summary = await getAssessmentApprovalSummary(assessmentId);
       if (summary.pendingCount > 0) {

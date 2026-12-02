@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, schema } from "@/lib/db";
-import { getMemoryStore } from "@/lib/db/memory-store";
+import { db, ensureDbReady, schema } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { desc } from "drizzle-orm";
 
@@ -11,28 +10,14 @@ export async function GET() {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 
-    let assessments: any[] = [];
-    let assets: any[] = [];
-    let findings: any[] = [];
-    let riskScores: any[] = [];
-
-    if (process.env.DATABASE_URL) {
-      assessments = await db
-        .select()
-        .from(schema.assessments)
-        .orderBy(desc(schema.assessments.createdAt));
-      assets = await db.select().from(schema.assets);
-      findings = await db.select().from(schema.findings);
-      riskScores = await db.select().from(schema.riskScores);
-    } else {
-      const store = getMemoryStore();
-      assessments = [...store.assessments].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-      assets = store.assets;
-      findings = store.findings;
-      riskScores = store.riskScores;
-    }
+    await ensureDbReady();
+    const assessments = await db
+      .select()
+      .from(schema.assessments)
+      .orderBy(desc(schema.assessments.createdAt));
+    const assets = await db.select().from(schema.assets);
+    const findings = await db.select().from(schema.findings);
+    const riskScores = await db.select().from(schema.riskScores);
 
     const assetMap = new Map(assets.map((a) => [a.id, a]));
     const riskMap = new Map(riskScores.map((r) => [r.findingId, r]));
@@ -47,14 +32,13 @@ export async function GET() {
         ? Number(((resolvedCount / actionableFindings.length) * 100).toFixed(1))
         : 0;
 
-    // Mean time to remediate across completed assessments with valid start/finish
     const completedWithTimes = assessments.filter(
       (a) => a.status === "COMPLETED" && a.startedAt && a.finishedAt
     );
     let mttrHours: number | null = null;
     if (completedWithTimes.length > 0) {
       const totalMs = completedWithTimes.reduce((sum, a) => {
-        const diff = new Date(a.finishedAt).getTime() - new Date(a.startedAt).getTime();
+        const diff = new Date(a.finishedAt!).getTime() - new Date(a.startedAt!).getTime();
         return sum + Math.max(0, diff);
       }, 0);
       mttrHours = Number((totalMs / completedWithTimes.length / 3600000).toFixed(2));
@@ -101,7 +85,6 @@ export async function GET() {
       .sort((a, b) => b.score - a.score)
       .slice(0, 6);
 
-    // Trend grouped by assessment (chronological)
     const chronologicalAssessments = [...assessments].reverse().slice(-6);
     const trendData = chronologicalAssessments.map((a, idx) => {
       const assFindings = actionableFindings.filter((f) => f.assessmentId === a.id);

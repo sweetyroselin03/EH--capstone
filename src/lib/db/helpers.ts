@@ -1,5 +1,4 @@
-import { neon } from "@neondatabase/serverless";
-import { db, schema } from "./index";
+import { db, ensureDbReady, executeRawSql, isUsingNeon, schema } from "./index";
 import { eq } from "drizzle-orm";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -16,12 +15,6 @@ function getColumnCache(): Map<string, string> {
   return globalForDbMeta.__aehaColumnTypes;
 }
 
-export function getRawSql() {
-  const url = process.env.DATABASE_URL;
-  if (!url) return null;
-  return neon(url);
-}
-
 /**
  * Inspects and caches the PostgreSQL data_type for a public table column
  * (e.g. "uuid", "integer", "bigint", "text").
@@ -35,14 +28,11 @@ export async function getColumnDataType(
   const cached = cache.get(key);
   if (cached) return cached;
 
-  const sql = getRawSql();
-  if (!sql) return "unknown";
-
   try {
-    const rows = (await sql(
+    const rows = await executeRawSql<{ data_type: string }>(
       `SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2 LIMIT 1`,
       [tableName, columnName]
-    )) as Array<{ data_type: string }>;
+    );
 
     const dataType = rows[0]?.data_type?.toLowerCase() || "unknown";
     cache.set(key, dataType);
@@ -80,8 +70,9 @@ export function coerceIdForType(
 export async function resolveDbUserIdByEmail(
   email: string | null | undefined
 ): Promise<string | number | null> {
-  if (!process.env.DATABASE_URL || !email) return null;
+  if (!email) return null;
   try {
+    await ensureDbReady();
     const rows = await db
       .select({ id: schema.users.id })
       .from(schema.users)
@@ -92,3 +83,5 @@ export async function resolveDbUserIdByEmail(
     return null;
   }
 }
+
+export { isUsingNeon, executeRawSql, ensureDbReady };

@@ -1,5 +1,8 @@
 import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
+import bcrypt from "bcryptjs";
+import { db, ensureDbReady, schema } from "../db";
+import { eq } from "drizzle-orm";
 
 class AccountPendingError extends CredentialsSignin {
   code = "pending_approval";
@@ -8,10 +11,6 @@ class AccountPendingError extends CredentialsSignin {
 class AccountDisabledError extends CredentialsSignin {
   code = "account_disabled";
 }
-import bcrypt from "bcryptjs";
-import { db, schema } from "../db";
-import { getMemoryStore } from "../db/memory-store";
-import { eq } from "drizzle-orm";
 
 export function hashPassword(password: string): string {
   return bcrypt.hashSync(password, 10);
@@ -38,52 +37,32 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         const email = String(credentials.email).toLowerCase().trim();
         const password = String(credentials.password);
 
-        // 1. Query database users first when DATABASE_URL is configured so session.user.id matches DB
+        // 1. Query database users (Neon or embedded PGlite)
         try {
-          if (process.env.DATABASE_URL) {
-            const userResults = await db
-              .select()
-              .from(schema.users)
-              .where(eq(schema.users.email, email))
-              .limit(1);
+          await ensureDbReady();
+          const userResults = await db
+            .select()
+            .from(schema.users)
+            .where(eq(schema.users.email, email))
+            .limit(1);
 
-            if (userResults.length > 0) {
-              const u = userResults[0];
-              const isValid = comparePassword(password, u.passwordHash);
-              if (isValid) {
-                if (u.status === "PENDING_APPROVAL") {
-                  throw new AccountPendingError();
-                }
-                if (u.status === "DISABLED") {
-                  throw new AccountDisabledError();
-                }
-
-                return {
-                  id: String(u.id),
-                  name: u.name,
-                  email: u.email,
-                  role: u.role,
-                  status: u.status,
-                };
-              }
-            }
-          } else {
-            const memUser = getMemoryStore().users.find(
-              (u) => u.email.toLowerCase() === email && u.passwordHash
-            );
-            if (memUser && comparePassword(password, memUser.passwordHash)) {
-              if (memUser.status === "PENDING_APPROVAL") {
+          if (userResults.length > 0) {
+            const u = userResults[0];
+            const isValid = comparePassword(password, u.passwordHash);
+            if (isValid) {
+              if (u.status === "PENDING_APPROVAL") {
                 throw new AccountPendingError();
               }
-              if (memUser.status === "DISABLED") {
+              if (u.status === "DISABLED") {
                 throw new AccountDisabledError();
               }
+
               return {
-                id: memUser.id,
-                name: memUser.name,
-                email: memUser.email,
-                role: memUser.role,
-                status: memUser.status,
+                id: String(u.id),
+                name: u.name,
+                email: u.email,
+                role: u.role,
+                status: u.status,
               };
             }
           }
@@ -91,20 +70,14 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           if (err instanceof CredentialsSignin) {
             throw err;
           }
-          if (
-            err.message?.includes("awaiting admin approval") ||
-            err.message?.includes("disabled")
-          ) {
-            throw err;
-          }
           console.warn("Auth database query fallback:", err);
         }
 
-        // 2. Fallback default admin/analyst from environment variable if DB not seeded or configured
+        // 2. Fallback default admin/analyst from environment variable if DB not yet seeded
         const adminEmail = (process.env.ADMIN_EMAIL || "admin@aeha.local").toLowerCase();
-        const adminPassword = process.env.ADMIN_PASSWORD || "AdminSecurePassword123!";
+        const adminPassword = process.env.ADMIN_PASSWORD || "Admin@12345";
         const analystEmail = (process.env.ANALYST_EMAIL || "analyst@aeha.local").toLowerCase();
-        const analystPassword = process.env.ANALYST_PASSWORD || "AnalystSecurePassword123!";
+        const analystPassword = process.env.ANALYST_PASSWORD || "Analyst@12345";
 
         if (email === adminEmail && password === adminPassword) {
           return {

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { db, schema } from "@/lib/db";
-import { getMemoryStore } from "@/lib/db/memory-store";
+import { db, ensureDbReady, schema } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { logAuditEvent } from "@/lib/audit/logger";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -45,76 +44,41 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    await ensureDbReady();
     const { name, email, password } = parsed.data;
     const normalizedEmail = email.toLowerCase().trim();
 
-    if (process.env.DATABASE_URL) {
-      const existing = await db
-        .select()
-        .from(schema.users)
-        .where(eq(schema.users.email, normalizedEmail))
-        .limit(1);
+    const existing = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.email, normalizedEmail))
+      .limit(1);
 
-      if (existing.length > 0) {
-        return NextResponse.json(
-          { success: false, error: "An account with this email already exists." },
-          { status: 400 }
-        );
-      }
-
-      const pHash = hashPassword(password);
-      const [newUser] = await db
-        .insert(schema.users)
-        .values({
-          name,
-          email: normalizedEmail,
-          passwordHash: pHash,
-          role: "VIEWER",
-          status: "PENDING_APPROVAL",
-        })
-        .returning();
-
-      await logAuditEvent({
-        actorType: "user",
-        actorId: newUser.id,
-        action: "USER_REGISTER",
-        entityType: "user",
-        entityId: newUser.id,
-        details: { email: normalizedEmail, role: "VIEWER", status: "PENDING_APPROVAL" },
-        ip,
-      });
-
-      return NextResponse.json({
-        success: true,
-        message: "Your account is awaiting admin approval.",
-      });
-    }
-
-    const store = getMemoryStore();
-    if (store.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+    if (existing.length > 0) {
       return NextResponse.json(
         { success: false, error: "An account with this email already exists." },
         { status: 400 }
       );
     }
 
-    const userId = crypto.randomUUID();
-    store.users.push({
-      id: userId,
-      name,
-      email: normalizedEmail,
-      passwordHash: hashPassword(password),
-      role: "VIEWER",
-      status: "PENDING_APPROVAL",
-      createdAt: new Date(),
-    });
+    const pHash = hashPassword(password);
+    const [newUser] = await db
+      .insert(schema.users)
+      .values({
+        name,
+        email: normalizedEmail,
+        passwordHash: pHash,
+        role: "VIEWER",
+        status: "PENDING_APPROVAL",
+      })
+      .returning();
 
     await logAuditEvent({
       actorType: "user",
-      actorId: userId,
+      actorId: String(newUser.id),
       action: "USER_REGISTER",
       entityType: "user",
-      entityId: userId,
+      entityId: String(newUser.id),
       details: { email: normalizedEmail, role: "VIEWER", status: "PENDING_APPROVAL" },
       ip,
     });

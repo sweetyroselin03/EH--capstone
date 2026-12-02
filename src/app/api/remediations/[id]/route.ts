@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { db, schema } from "@/lib/db";
-import { getMemoryStore } from "@/lib/db/memory-store";
+import { db, ensureDbReady, schema } from "@/lib/db";
+import { resolveDbUserIdByEmail } from "@/lib/db/helpers";
 import { auth } from "@/lib/auth";
 import { logAuditEvent } from "@/lib/audit/logger";
 import { eq } from "drizzle-orm";
@@ -37,76 +37,55 @@ export async function PATCH(
       );
     }
 
+    await ensureDbReady();
     const { status } = parsed.data;
-    const actorId = (session.user as any).id || null;
+    const actorId = (session.user as any).id ? String((session.user as any).id) : null;
+    const dbUserId = await resolveDbUserIdByEmail(session.user.email);
+    const auditActorId = dbUserId !== null ? String(dbUserId) : actorId;
     const ip = req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip") || "127.0.0.1";
+
+    const [existing] = await db
+      .select()
+      .from(schema.remediations)
+      .where(eq(schema.remediations.id, id))
+      .limit(1);
+
+    if (!existing) {
+      return NextResponse.json({ success: false, error: "Remediation not found" }, { status: 404 });
+    }
+
+    if (existing.isSensitive && existing.status === "pending_approval" && status === "done") {
+      return NextResponse.json(
+        { success: false, error: "Sensitive remediation must be approved before marking done." },
+        { status: 400 }
+      );
+    }
+
+    await db
+      .update(schema.remediations)
+      .set({ status })
+      .where(eq(schema.remediations.id, id));
+
     let assessmentId: string | null = null;
+    const [parentFinding] = await db
+      .select()
+      .from(schema.findings)
+      .where(eq(schema.findings.id, existing.findingId))
+      .limit(1);
 
-    if (process.env.DATABASE_URL) {
-      const [existing] = await db
-        .select()
-        .from(schema.remediations)
-        .where(eq(schema.remediations.id, id))
-        .limit(1);
-
-      if (!existing) {
-        return NextResponse.json({ success: false, error: "Remediation not found" }, { status: 404 });
-      }
-
-      if (existing.isSensitive && existing.status === "pending_approval" && status === "done") {
-        return NextResponse.json(
-          { success: false, error: "Sensitive remediation must be approved before marking done." },
-          { status: 400 }
-        );
-      }
-
-      await db
-        .update(schema.remediations)
-        .set({ status })
-        .where(eq(schema.remediations.id, id));
-
-      const [parentFinding] = await db
-        .select()
-        .from(schema.findings)
-        .where(eq(schema.findings.id, existing.findingId))
-        .limit(1);
-
-      if (parentFinding) {
-        assessmentId = parentFinding.assessmentId;
-        if (status === "done" || status === "in_progress") {
-          await db
-            .update(schema.findings)
-            .set({ status: "remediating" })
-            .where(eq(schema.findings.id, parentFinding.id));
-        }
-      }
-    } else {
-      const store = getMemoryStore();
-      const existing = store.remediations.find((r) => r.id === id);
-      if (!existing) {
-        return NextResponse.json({ success: false, error: "Remediation not found" }, { status: 404 });
-      }
-
-      if (existing.isSensitive && existing.status === "pending_approval" && status === "done") {
-        return NextResponse.json(
-          { success: false, error: "Sensitive remediation must be approved before marking done." },
-          { status: 400 }
-        );
-      }
-
-      existing.status = status;
-      const parentFinding = store.findings.find((f) => f.id === existing.findingId);
-      if (parentFinding) {
-        assessmentId = parentFinding.assessmentId;
-        if (status === "done" || status === "in_progress") {
-          parentFinding.status = "remediating";
-        }
+    if (parentFinding) {
+      assessmentId = String(parentFinding.assessmentId);
+      if (status === "done" || status === "in_progress") {
+        await db
+          .update(schema.findings)
+          .set({ status: "remediating" })
+          .where(eq(schema.findings.id, parentFinding.id));
       }
     }
 
     await logAuditEvent({
       actorType: "user",
-      actorId,
+      actorId: auditActorId,
       action: status === "done" ? "REMEDIATION_MARKED_DONE" : "REMEDIATION_STATUS_UPDATED",
       entityType: "remediation",
       entityId: id,

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
-import { db, schema } from "@/lib/db";
+import { db, ensureDbReady, schema } from "@/lib/db";
 import { eq } from "drizzle-orm";
 import { logAuditEvent } from "@/lib/audit/logger";
 
@@ -15,7 +15,6 @@ export async function POST(req: NextRequest) {
   const signature = req.headers.get("x-worker-signature");
   const rawBody = await req.text();
 
-  // Validate HMAC signature if secret is provided
   const hmacSecret = process.env.WORKER_HMAC_SECRET || "aeha-worker-hmac-sha256-signing-secret";
   const expectedSig = createHmac("sha256", hmacSecret).update(rawBody).digest("hex");
 
@@ -24,34 +23,32 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    await ensureDbReady();
     const data = JSON.parse(rawBody);
     const { jobId, assessmentId, findings, assets } = data;
 
-    if (process.env.DATABASE_URL) {
-      if (jobId) {
-        await db
-          .update(schema.jobs)
-          .set({ status: "done", result: data })
-          .where(eq(schema.jobs.id, jobId));
-      }
+    if (jobId) {
+      await db
+        .update(schema.jobs)
+        .set({ status: "done", result: data })
+        .where(eq(schema.jobs.id, jobId));
+    }
 
-      // Ingest worker findings
-      if (findings && Array.isArray(findings)) {
-        for (const f of findings) {
-          await db.insert(schema.findings).values({
-            assessmentId,
-            assetId: f.assetId,
-            source: f.source || "nmap",
-            title: f.title,
-            description: f.description,
-            cwe: f.cwe,
-            cve: f.cve,
-            cvss: f.cvss || 0,
-            severity: f.severity || "medium",
-            evidence: f.evidence || {},
-            status: "open",
-          });
-        }
+    if (findings && Array.isArray(findings)) {
+      for (const f of findings) {
+        await db.insert(schema.findings).values({
+          assessmentId,
+          assetId: f.assetId,
+          source: f.source || "nmap",
+          title: f.title,
+          description: f.description,
+          cwe: f.cwe,
+          cve: f.cve,
+          cvss: f.cvss || 0,
+          severity: f.severity || "medium",
+          evidence: f.evidence || {},
+          status: "open",
+        });
       }
     }
 

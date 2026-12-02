@@ -11,6 +11,8 @@ import {
   TrendingUp,
   Activity,
   Layers,
+  Database,
+  RefreshCw,
 } from "lucide-react";
 import {
   PieChart,
@@ -42,6 +44,7 @@ interface DashboardKPIs {
 
 export default function DashboardPage() {
   const [assessments, setAssessments] = useState<any[]>([]);
+  const [userRole, setUserRole] = useState<string>("VIEWER");
   const [kpis, setKpis] = useState<DashboardKPIs>({
     criticalHighCount: 0,
     totalFindings: 0,
@@ -58,27 +61,61 @@ export default function DashboardPage() {
   const [riskRankingData, setRiskRankingData] = useState<Array<{ name: string; score: number; asset: string }>>([]);
   const [trendData, setTrendData] = useState<Array<{ day: string; findings: number; resolved: number }>>([]);
   const [loading, setLoading] = useState(true);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
+
+  const loadData = async () => {
+    try {
+      const [res, profRes] = await Promise.all([
+        fetch("/api/dashboard"),
+        fetch("/api/user/profile"),
+      ]);
+      const json = await res.json();
+      const profJson = await profRes.json();
+
+      if (json.success && json.data) {
+        setAssessments(json.data.assessments || []);
+        if (json.data.kpis) setKpis(json.data.kpis);
+        setSeverityData(json.data.severityData || []);
+        setRiskRankingData(json.data.riskRankingData || []);
+        setTrendData(json.data.trendData || []);
+      }
+      if (profJson.success && profJson.user) {
+        setUserRole(profJson.user.role);
+      }
+    } catch (err) {
+      console.warn("Could not load dashboard metrics:", err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    async function loadData() {
-      try {
-        const res = await fetch("/api/dashboard");
-        const json = await res.json();
-        if (json.success && json.data) {
-          setAssessments(json.data.assessments || []);
-          if (json.data.kpis) setKpis(json.data.kpis);
-          setSeverityData(json.data.severityData || []);
-          setRiskRankingData(json.data.riskRankingData || []);
-          setTrendData(json.data.trendData || []);
-        }
-      } catch (err) {
-        console.warn("Could not load dashboard metrics:", err);
-      } finally {
-        setLoading(false);
-      }
-    }
     loadData();
   }, []);
+
+  const handleLoadDemoData = async () => {
+    setSeedingDemo(true);
+    setDemoNotice(null);
+    try {
+      const res = await fetch("/api/admin/demo-data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "load" }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setDemoNotice(json.error || "Failed to load demo data.");
+      } else {
+        setDemoNotice(json.message || "Demo data loaded.");
+        await loadData();
+      }
+    } catch (err: any) {
+      setDemoNotice(err.message || "Failed to load demo data.");
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
 
   const totalSeverityCount = severityData.reduce((sum, s) => sum + (s.value || 0), 0);
   const nonZeroSeverityData = severityData.filter((s) => s.value > 0);
@@ -103,22 +140,66 @@ export default function DashboardPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/demo-guide"
+            className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+          >
+            Demo Guide
+          </Link>
           <Link
             href="/audit"
             className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors"
           >
             Verify Audit Chain
           </Link>
-          <Link
-            href="/assessments/new"
-            className="rounded-md bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 shadow-xs transition-opacity flex items-center gap-1.5"
-          >
-            <span>+ Launch Assessment</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
+          {userRole !== "VIEWER" && (
+            <Link
+              href="/assessments/new"
+              className="rounded-md bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 shadow-xs transition-opacity flex items-center gap-1.5"
+            >
+              <span>+ Launch Assessment</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          )}
         </div>
       </div>
+
+      {demoNotice && (
+        <div className="rounded-lg border border-primary/30 bg-primary/10 p-3 text-xs font-mono text-primary">
+          {demoNotice}
+        </div>
+      )}
+
+      {/* Empty Dashboard Demo Loader (Admin Only) */}
+      {!loading && assessments.length === 0 && userRole === "ADMIN" && (
+        <div className="rounded-xl border border-dashed border-primary/40 bg-primary/5 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-bold text-foreground font-mono">Dashboard is Empty</div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Populate 4 realistic assessments, 20 assets, ~45 findings (Log4Shell, Spring4Shell, SMBv1, Telnet, weak TLS), approvals, and SHA-256 audit logs for examiner demo.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleLoadDemoData}
+            disabled={seedingDemo}
+            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:opacity-90 disabled:opacity-50 shrink-0"
+          >
+            {seedingDemo ? (
+              <>
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                <span>Loading Demo Data...</span>
+              </>
+            ) : (
+              <>
+                <Database className="h-3.5 w-3.5" />
+                <span>Load demo data</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* 2. Key Performance Indicators (KPI Cards) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -309,7 +390,7 @@ export default function DashboardPage() {
               </ResponsiveContainer>
             ) : (
               <div className="text-xs text-muted-foreground font-mono">
-                {loading ? "Loading chart..." : "Launch an assessment to populate trend data."}
+                {loading ? "Loading chart..." : "Launch an assessment or load demo data."}
               </div>
             )}
           </div>
@@ -395,7 +476,7 @@ export default function DashboardPage() {
               {!loading && assessments.length === 0 && (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-xs text-muted-foreground">
-                    No assessments created yet. Launch your first assessment from the wizard.
+                    No assessments created yet. Launch an assessment or click Load demo data above.
                   </td>
                 </tr>
               )}

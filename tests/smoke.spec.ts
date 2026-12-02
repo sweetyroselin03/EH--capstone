@@ -8,7 +8,7 @@ test.describe("AEHA Penetration Testing Assistant Smoke Test", () => {
 
     // 2. Fill Credentials and Authenticate
     await page.fill('input[type="email"]', "admin@aeha.local");
-    await page.fill('input[type="password"]', "AdminSecurePassword123!");
+    await page.fill('input[type="password"]', "Admin@12345");
     await page.click('button[type="submit"]');
 
     // 3. Confirm Navigation to Dashboard

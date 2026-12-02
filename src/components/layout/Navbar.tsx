@@ -15,6 +15,7 @@ import {
   LogOut,
   Terminal,
   User,
+  BookOpen,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 
@@ -67,6 +68,7 @@ export function Navbar() {
     { href: "/approvals", label: "Approvals", icon: CheckCircle2, minRole: "ANALYST" },
     { href: "/reports", label: "Reports", icon: FileText, minRole: "VIEWER" },
     { href: "/audit", label: "Audit Chain", icon: History, minRole: "VIEWER" },
+    { href: "/demo-guide", label: "Demo Guide", icon: BookOpen, minRole: "VIEWER" },
     { href: "/settings", label: "Settings", icon: Settings, minRole: "ANALYST" },
     { href: "/admin/users", label: "Users", icon: Users, minRole: "ADMIN" },
   ];

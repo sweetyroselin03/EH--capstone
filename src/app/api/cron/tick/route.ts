@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db, schema } from "@/lib/db";
+import { db, ensureDbReady, schema } from "@/lib/db";
 import { inArray } from "drizzle-orm";
 import { advanceAssessmentJob } from "@/lib/jobs/orchestrator";
 
@@ -12,7 +12,6 @@ export async function POST(req: NextRequest) {
 }
 
 async function handleCron(req: NextRequest) {
-  // Guard with CRON_SECRET
   const authHeader = req.headers.get("authorization");
   const cronSecret = process.env.CRON_SECRET || "aeha-cron-secret-token-key-2026";
 
@@ -21,11 +20,7 @@ async function handleCron(req: NextRequest) {
   }
 
   try {
-    if (!process.env.DATABASE_URL) {
-      return NextResponse.json({ success: true, processed: 0, message: "No database configured for cron." });
-    }
-
-    // Look for assessments in active transitions
+    await ensureDbReady();
     const activeAssessments = await db
       .select()
       .from(schema.assessments)
@@ -44,7 +39,7 @@ async function handleCron(req: NextRequest) {
 
     const results = [];
     for (const a of activeAssessments) {
-      const stepResult = await advanceAssessmentJob(a.id);
+      const stepResult = await advanceAssessmentJob(String(a.id));
       results.push({ id: a.id, result: stepResult });
     }
 
