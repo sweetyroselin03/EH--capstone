@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, schema } from "@/lib/db";
+import {
+  coerceIdForType,
+  getColumnDataType,
+  getRawSql,
+  resolveDbUserIdByEmail,
+} from "@/lib/db/helpers";
 import { getMemoryStore } from "@/lib/db/memory-store";
 import { logAuditEvent } from "@/lib/audit/logger";
 import { assertInScope, normalizeScopeTargetInput, ScopeViolationError } from "@/lib/scope/guard";
 import { ASSESSMENT_MODES, TARGET_TYPES } from "@/lib/scope/constants";
 import { auth } from "@/lib/auth";
-import { desc, eq } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 
 const CreateAssessmentSchema = z.object({
   name: z.string().trim().min(3, "Assessment name must be at least 3 characters.").max(100),
@@ -67,6 +73,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   const ip = req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip") || "127.0.0.1";
   let actorId: string | null = null;
+  let actorEmail: string | null = null;
   let requestedMode: string = "demo";
 
   try {
@@ -76,7 +83,8 @@ export async function POST(req: NextRequest) {
     }
 
     const role = (session.user as any).role;
-    actorId = (session.user as any).id || null;
+    actorId = (session.user as any).id ? String((session.user as any).id) : null;
+    actorEmail = session.user.email || null;
     if (role === "VIEWER") {
       return NextResponse.json(
         { success: false, error: "Forbidden: VIEWER accounts cannot launch assessments." },
@@ -124,47 +132,88 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const createdId = crypto.randomUUID();
+    let createdId = crypto.randomUUID();
     const now = new Date();
+    let auditActorId: string | null = actorId;
 
     if (process.env.DATABASE_URL) {
-      // Only link ownerId if the user exists in DB (env-fallback users may not exist in users table)
-      let validOwnerId: string | null = null;
-      if (actorId) {
-        const existingUser = await db
-          .select({ id: schema.users.id })
-          .from(schema.users)
-          .where(eq(schema.users.id, actorId))
-          .limit(1);
-        if (existingUser.length > 0) {
-          validOwnerId = existingUser[0].id;
-        }
+      // Resolve user by email (safe for both uuid and integer users.id schemas)
+      const dbUserId = await resolveDbUserIdByEmail(actorEmail);
+      const ownerColType = await getColumnDataType("assessments", "owner_id");
+      const validOwnerId = coerceIdForType(dbUserId, ownerColType);
+      auditActorId = dbUserId !== null ? String(dbUserId) : actorId;
+
+      const rawSql = getRawSql();
+      if (!rawSql) {
+        throw new Error("Database connection is not configured.");
       }
 
-      // Atomic Neon HTTP transaction via db.batch()
-      await db.batch([
-        db.insert(schema.assessments).values({
-          id: createdId,
-          ownerId: validOwnerId,
+      // Single atomic PostgreSQL CTE transaction: omits id so DB default (uuid or serial/integer) applies
+      const targetsPayload = JSON.stringify(
+        normalizedTargets.map((t) => ({
+          type: t.type,
+          value: t.value,
+          criticality: t.criticality,
+          excluded: t.excluded,
+        }))
+      );
+
+      const rows = (await rawSql(
+        `WITH inserted_assessment AS (
+          INSERT INTO assessments (
+            owner_id,
+            name,
+            mode,
+            status,
+            rules_of_engagement,
+            authorization_confirmed,
+            authorization_note,
+            created_at
+          )
+          VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7)
+          RETURNING id
+        ),
+        inserted_targets AS (
+          INSERT INTO scope_targets (
+            assessment_id,
+            type,
+            value,
+            criticality,
+            excluded,
+            verified
+          )
+          SELECT
+            inserted_assessment.id,
+            t.type,
+            t.value,
+            t.criticality,
+            t.excluded,
+            true
+          FROM inserted_assessment,
+          jsonb_to_recordset($8::jsonb) AS t(
+            type text,
+            value text,
+            criticality int,
+            excluded boolean
+          )
+        )
+        SELECT id FROM inserted_assessment`,
+        [
+          validOwnerId,
           name,
           mode,
-          status: "DRAFT",
           rulesOfEngagement,
           authorizationConfirmed,
           authorizationNote,
-          createdAt: now,
-        }),
-        db.insert(schema.scopeTargets).values(
-          normalizedTargets.map((t) => ({
-            assessmentId: createdId,
-            type: t.type,
-            value: t.value,
-            criticality: t.criticality,
-            excluded: t.excluded,
-            verified: true,
-          }))
-        ),
-      ]);
+          now.toISOString(),
+          targetsPayload,
+        ]
+      )) as Array<{ id: string | number }>;
+
+      if (!rows[0]?.id && rows[0]?.id !== 0) {
+        throw new Error("Failed to persist assessment and scope targets.");
+      }
+      createdId = String(rows[0].id);
     } else {
       const store = getMemoryStore();
       store.assessments.push({
@@ -196,7 +245,7 @@ export async function POST(req: NextRequest) {
 
     await logAuditEvent({
       actorType: "user",
-      actorId,
+      actorId: auditActorId,
       action: "CREATE_ASSESSMENT",
       entityType: "assessment",
       entityId: createdId,

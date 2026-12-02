@@ -365,7 +365,7 @@ export default function DashboardPage() {
                       <Link href={`/assessments/${a.id}`} className="font-semibold text-foreground hover:text-primary">
                         {a.name}
                       </Link>
-                      <div className="text-[11px] text-muted-foreground font-mono mt-0.5">ID: {a.id.slice(0, 18)}...</div>
+                      <div className="text-[11px] text-muted-foreground font-mono mt-0.5">ID: {String(a.id).slice(0, 18)}...</div>
                     </td>
                     <td className="py-3 px-3">
                       <span className="font-mono text-[11px] uppercase rounded border border-border bg-muted px-1.5 py-0.5 text-foreground">

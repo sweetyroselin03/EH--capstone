@@ -34,8 +34,8 @@ test.describe("Assessment Launch Wizard E2E", () => {
     await expect(page.locator("text=Safe Demo Mode")).toBeVisible();
     await page.click('button:has-text("Launch Assessment Workflow")');
 
-    // Expect redirect to /assessments/<uuid>
-    await page.waitForURL(/\/assessments\/[0-9a-f-]{36}$/i, { timeout: 15000 });
+    // Expect redirect to /assessments/<id>
+    await page.waitForURL(/\/assessments\/(?!new$)[0-9a-zA-Z-]+$/, { timeout: 15000 });
     await expect(page.locator("body")).toContainText("Infrastructure Security Assessment");
     await expect(page.locator("body")).toContainText("Autonomous State Machine Trajectory:");
 

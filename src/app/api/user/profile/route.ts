@@ -25,22 +25,26 @@ export async function GET() {
   const userId = (session.user as any).id;
   const userEmail = session.user.email?.toLowerCase();
 
-  if (process.env.DATABASE_URL && userId) {
-    const users = await db
-      .select({
-        id: schema.users.id,
-        name: schema.users.name,
-        email: schema.users.email,
-        role: schema.users.role,
-        status: schema.users.status,
-        createdAt: schema.users.createdAt,
-      })
-      .from(schema.users)
-      .where(eq(schema.users.email, userEmail || ""))
-      .limit(1);
+  if (process.env.DATABASE_URL && userEmail) {
+    try {
+      const users = await db
+        .select({
+          id: schema.users.id,
+          name: schema.users.name,
+          email: schema.users.email,
+          role: schema.users.role,
+          status: schema.users.status,
+          createdAt: schema.users.createdAt,
+        })
+        .from(schema.users)
+        .where(eq(schema.users.email, userEmail))
+        .limit(1);
 
-    if (users.length > 0) {
-      return NextResponse.json({ success: true, user: users[0] });
+      if (users.length > 0) {
+        return NextResponse.json({ success: true, user: users[0] });
+      }
+    } catch (err) {
+      console.warn("Profile DB lookup fallback:", err);
     }
   }
 

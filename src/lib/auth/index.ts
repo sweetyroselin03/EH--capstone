@@ -38,31 +38,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         const email = String(credentials.email).toLowerCase().trim();
         const password = String(credentials.password);
 
-        // Fallback default admin from environment variable if DB not yet seeded or configured
-        const adminEmail = (process.env.ADMIN_EMAIL || "admin@aeha.local").toLowerCase();
-        const adminPassword = process.env.ADMIN_PASSWORD || "AdminSecurePassword123!";
-        const analystEmail = (process.env.ANALYST_EMAIL || "analyst@aeha.local").toLowerCase();
-        const analystPassword = process.env.ANALYST_PASSWORD || "AnalystSecurePassword123!";
-
-        if (email === adminEmail && password === adminPassword) {
-          return {
-            id: "00000000-0000-0000-0000-000000000001",
-            name: "Lead Security Administrator",
-            email: adminEmail,
-            role: "ADMIN",
-          };
-        }
-
-        if (email === analystEmail && password === analystPassword) {
-          return {
-            id: "00000000-0000-0000-0000-000000000002",
-            name: "SOC Senior Analyst",
-            email: analystEmail,
-            role: "ANALYST",
-          };
-        }
-
-        // Query database users or in-memory store fallback
+        // 1. Query database users first when DATABASE_URL is configured so session.user.id matches DB
         try {
           if (process.env.DATABASE_URL) {
             const userResults = await db
@@ -83,7 +59,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                 }
 
                 return {
-                  id: u.id,
+                  id: String(u.id),
                   name: u.name,
                   email: u.email,
                   role: u.role,
@@ -122,6 +98,30 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
             throw err;
           }
           console.warn("Auth database query fallback:", err);
+        }
+
+        // 2. Fallback default admin/analyst from environment variable if DB not seeded or configured
+        const adminEmail = (process.env.ADMIN_EMAIL || "admin@aeha.local").toLowerCase();
+        const adminPassword = process.env.ADMIN_PASSWORD || "AdminSecurePassword123!";
+        const analystEmail = (process.env.ANALYST_EMAIL || "analyst@aeha.local").toLowerCase();
+        const analystPassword = process.env.ANALYST_PASSWORD || "AnalystSecurePassword123!";
+
+        if (email === adminEmail && password === adminPassword) {
+          return {
+            id: "00000000-0000-0000-0000-000000000001",
+            name: "Lead Security Administrator",
+            email: adminEmail,
+            role: "ADMIN",
+          };
+        }
+
+        if (email === analystEmail && password === analystPassword) {
+          return {
+            id: "00000000-0000-0000-0000-000000000002",
+            name: "SOC Senior Analyst",
+            email: analystEmail,
+            role: "ANALYST",
+          };
         }
 
         return null;

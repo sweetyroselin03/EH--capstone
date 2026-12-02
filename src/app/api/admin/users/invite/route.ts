@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { randomBytes, createHash } from "crypto";
 import { db, schema } from "@/lib/db";
+import {
+  coerceIdForType,
+  getColumnDataType,
+  resolveDbUserIdByEmail,
+} from "@/lib/db/helpers";
 import { auth } from "@/lib/auth";
 import { logAuditEvent } from "@/lib/audit/logger";
 
@@ -37,21 +42,28 @@ export async function POST(req: NextRequest) {
     const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000); // 48 hours
 
     const adminId = (session?.user as any)?.id || null;
+    const adminEmail = session?.user?.email || null;
     const ip = req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip") || "127.0.0.1";
+    let auditActorId: string | null = adminId ? String(adminId) : null;
 
     if (process.env.DATABASE_URL) {
+      const dbUserId = await resolveDbUserIdByEmail(adminEmail);
+      const createdByType = await getColumnDataType("invites", "created_by");
+      const validCreatedBy = coerceIdForType(dbUserId, createdByType);
+      auditActorId = dbUserId !== null ? String(dbUserId) : auditActorId;
+
       await db.insert(schema.invites).values({
         email: normalizedEmail,
         role,
         tokenHash,
         expiresAt,
-        createdBy: adminId,
+        createdBy: validCreatedBy as any,
       });
     }
 
     await logAuditEvent({
       actorType: "user",
-      actorId: adminId,
+      actorId: auditActorId,
       action: "USER_INVITE_GENERATED",
       entityType: "invite",
       entityId: normalizedEmail,

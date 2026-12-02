@@ -644,7 +644,7 @@ export default function AssessmentDetailPage({
                           <div className="text-[11px] text-muted-foreground truncate mt-0.5">{f.description}</div>
                           {f.duplicateOf && (
                             <div className="mt-1 text-[10px] text-amber-600 dark:text-amber-400 font-mono">
-                              ↳ [AI DUP CLUSTER] Duplicate of finding {f.duplicateOf.slice(0, 8)}...
+                              ↳ [AI DUP CLUSTER] Duplicate of finding {String(f.duplicateOf).slice(0, 8)}...
                             </div>
                           )}
                         </td>
@@ -859,7 +859,7 @@ export default function AssessmentDetailPage({
                     <span className="rounded bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-mono text-amber-700 dark:text-amber-400 font-bold">
                       SENSITIVE ACTION
                     </span>
-                    <span className="font-mono text-xs text-muted-foreground">ID: {app.id.slice(0, 8)}...</span>
+                    <span className="font-mono text-xs text-muted-foreground">ID: {String(app.id).slice(0, 8)}...</span>
                   </div>
                   <div className="text-sm font-bold text-foreground">{app.title}</div>
                   <div className="text-xs text-muted-foreground mt-1">

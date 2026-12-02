@@ -140,21 +140,21 @@ export async function GET(
     }
 
     // Filter audit logs relevant to this assessment and its child entities
-    const relatedIds = new Set<string>([id]);
+    const relatedIds = new Set<string>([String(id)]);
     for (const f of findingsWithDetails) {
-      relatedIds.add(f.id);
-      if (f.remediation?.id) relatedIds.add(f.remediation.id);
+      relatedIds.add(String(f.id));
+      if (f.remediation?.id) relatedIds.add(String(f.remediation.id));
     }
     for (const app of pendingApprovals) {
-      relatedIds.add(app.id);
-      if (app.remediationId) relatedIds.add(app.remediationId);
+      relatedIds.add(String(app.id));
+      if (app.remediationId) relatedIds.add(String(app.remediationId));
     }
 
     const allLogs = await getAuditLogs();
     const assessmentAuditLogs = allLogs.filter(
       (log) =>
-        relatedIds.has(log.entityId) ||
-        (log.details && log.details.assessmentId === id)
+        relatedIds.has(String(log.entityId)) ||
+        (log.details && String(log.details.assessmentId) === String(id))
     );
 
     return NextResponse.json({

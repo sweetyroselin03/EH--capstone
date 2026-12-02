@@ -1,4 +1,5 @@
 import { db, schema } from "../db";
+import { coerceIdForType, getColumnDataType } from "../db/helpers";
 import { desc } from "drizzle-orm";
 import { computeAuditHash, GENESIS_HASH, AuditEntryData, AuditLogRow } from "./hasher";
 
@@ -20,6 +21,14 @@ export async function logAuditEvent(
   let tsDate = data.ts ? new Date(data.ts) : new Date();
   let prevHash = GENESIS_HASH;
   let lastTsMs = 0;
+
+  let actorIdForRecord: string | null = data.actorId ? String(data.actorId) : null;
+
+  if (process.env.DATABASE_URL && actorIdForRecord) {
+    const actorColType = await getColumnDataType("audit_logs", "actor_id");
+    const coerced = coerceIdForType(actorIdForRecord, actorColType);
+    actorIdForRecord = coerced !== null ? String(coerced) : null;
+  }
 
   try {
     if (process.env.DATABASE_URL) {
@@ -55,11 +64,11 @@ export async function logAuditEvent(
   const hash = computeAuditHash(
     {
       ts: tsDate,
-      actorId: data.actorId,
+      actorId: actorIdForRecord,
       actorType: data.actorType,
       action: data.action,
       entityType: data.entityType,
-      entityId: data.entityId,
+      entityId: String(data.entityId),
       details: data.details,
       ip: data.ip,
     },
@@ -69,11 +78,11 @@ export async function logAuditEvent(
   const entry: AuditLogRow = {
     id: crypto.randomUUID(),
     ts: tsDate,
-    actorId: data.actorId || null,
+    actorId: actorIdForRecord,
     actorType: data.actorType,
     action: data.action,
     entityType: data.entityType,
-    entityId: data.entityId,
+    entityId: String(data.entityId),
     details: data.details || {},
     ip: data.ip || "127.0.0.1",
     prevHash,
@@ -82,19 +91,24 @@ export async function logAuditEvent(
 
   try {
     if (process.env.DATABASE_URL) {
-      await db.insert(schema.auditLogs).values({
-        id: entry.id,
-        ts: tsDate,
-        actorId: entry.actorId,
-        actorType: entry.actorType,
-        action: entry.action,
-        entityType: entry.entityType,
-        entityId: entry.entityId,
-        details: entry.details,
-        ip: entry.ip,
-        prevHash: entry.prevHash,
-        hash: entry.hash,
-      });
+      const inserted = await db
+        .insert(schema.auditLogs)
+        .values({
+          ts: tsDate,
+          actorId: actorIdForRecord as any,
+          actorType: entry.actorType,
+          action: entry.action,
+          entityType: entry.entityType,
+          entityId: entry.entityId,
+          details: entry.details,
+          ip: entry.ip,
+          prevHash: entry.prevHash,
+          hash: entry.hash,
+        })
+        .returning({ id: schema.auditLogs.id });
+      if (inserted[0]?.id !== undefined) {
+        entry.id = String(inserted[0].id);
+      }
     }
   } catch (err) {
     console.warn("Database insert for audit log failed; stored in memory fallback:", err);
@@ -115,6 +129,8 @@ export async function getAuditLogs(): Promise<AuditLogRow[]> {
       if (rows.length > 0) {
         return rows.map((r) => ({
           ...r,
+          id: String(r.id),
+          actorId: r.actorId !== null && r.actorId !== undefined ? String(r.actorId) : null,
           actorType: r.actorType as "user" | "system" | "worker" | "ai",
           details: (r.details as Record<string, any>) || {},
         }));

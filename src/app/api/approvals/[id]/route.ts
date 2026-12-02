@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, schema } from "@/lib/db";
+import {
+  coerceIdForType,
+  getColumnDataType,
+  resolveDbUserIdByEmail,
+} from "@/lib/db/helpers";
 import { getMemoryStore } from "@/lib/db/memory-store";
 import { auth } from "@/lib/auth";
 import { eq, or, inArray } from "drizzle-orm";
@@ -39,11 +44,13 @@ export async function POST(
     }
 
     const { decision, reason } = parsed.data;
-    const actorId = (session.user as any).id || null;
+    const actorId = (session.user as any).id ? String((session.user as any).id) : null;
+    const actorEmail = session.user.email || null;
     const ip = req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip") || "127.0.0.1";
     const nextRemediationStatus = decision === "approved" ? "approved" : "rejected";
     let assessmentId: string | null = null;
     let remediationId = id;
+    let auditActorId: string | null = actorId;
 
     if (process.env.DATABASE_URL) {
       const [approval] = await db
@@ -52,17 +59,12 @@ export async function POST(
         .where(or(eq(schema.approvals.id, id), eq(schema.approvals.remediationId, id)))
         .limit(1);
 
-      remediationId = approval?.remediationId || id;
+      remediationId = approval?.remediationId ? String(approval.remediationId) : id;
 
-      let validDeciderId: string | null = null;
-      if (actorId) {
-        const u = await db
-          .select({ id: schema.users.id })
-          .from(schema.users)
-          .where(eq(schema.users.id, actorId))
-          .limit(1);
-        if (u.length > 0) validDeciderId = u[0].id;
-      }
+      const dbUserId = await resolveDbUserIdByEmail(actorEmail);
+      const decidedByType = await getColumnDataType("approvals", "decided_by");
+      const validDeciderId = coerceIdForType(dbUserId, decidedByType);
+      auditActorId = dbUserId !== null ? String(dbUserId) : actorId;
 
       if (approval) {
         await db
@@ -70,7 +72,7 @@ export async function POST(
           .set({
             decision,
             reason,
-            decidedBy: validDeciderId,
+            decidedBy: validDeciderId as any,
             decidedAt: new Date(),
           })
           .where(eq(schema.approvals.id, approval.id));
@@ -180,7 +182,7 @@ export async function POST(
 
     await logAuditEvent({
       actorType: "user",
-      actorId,
+      actorId: auditActorId,
       action: `REMEDIATION_${decision.toUpperCase()}`,
       entityType: "remediation",
       entityId: remediationId,
