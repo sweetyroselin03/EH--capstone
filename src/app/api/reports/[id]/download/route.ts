@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db, schema } from "@/lib/db";
+import { getMemoryStore } from "@/lib/db/memory-store";
+import { auth } from "@/lib/auth";
 import { eq } from "drizzle-orm";
 import {
   generateReportJSON,
@@ -7,12 +9,18 @@ import {
   generateExecutiveHTML,
   ReportData,
 } from "@/lib/reports/generator";
+import { generateReportPDFBuffer } from "@/lib/reports/pdf";
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const session = await auth();
+    if (!session?.user) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
     const { id } = await params;
     const { searchParams } = new URL(req.url);
     const format = (searchParams.get("format") || "json").toLowerCase();
@@ -34,61 +42,73 @@ export async function GET(
           .select()
           .from(schema.scopeTargets)
           .where(eq(schema.scopeTargets.assessmentId, id));
-        assets = await db
+        const rawAssets = await db
           .select()
           .from(schema.assets)
           .where(eq(schema.assets.assessmentId, id));
-        findings = await db
+        assets = await Promise.all(
+          rawAssets.map(async (ast) => {
+            const svcs = await db
+              .select({ id: schema.services.id })
+              .from(schema.services)
+              .where(eq(schema.services.assetId, ast.id));
+            return { ...ast, servicesCount: svcs.length };
+          })
+        );
+        const rawFindings = await db
           .select()
           .from(schema.findings)
           .where(eq(schema.findings.assessmentId, id));
+        findings = await Promise.all(
+          rawFindings.map(async (f) => {
+            const [risk] = await db
+              .select()
+              .from(schema.riskScores)
+              .where(eq(schema.riskScores.findingId, f.id));
+            const [rem] = await db
+              .select()
+              .from(schema.remediations)
+              .where(eq(schema.remediations.findingId, f.id));
+            return {
+              ...f,
+              riskScore: risk?.score ?? null,
+              remediationTitle: rem?.title ?? null,
+              remediationSteps: Array.isArray(rem?.steps) ? (rem.steps as string[]) : null,
+              remediationStatus: rem?.status ?? null,
+            };
+          })
+        );
+      }
+    } else {
+      const store = getMemoryStore();
+      const memAss = store.assessments.find((a) => a.id === id);
+      if (memAss) {
+        assessment = memAss;
+        targets = store.scopeTargets.filter((t) => t.assessmentId === id);
+        assets = store.assets
+          .filter((a) => a.assessmentId === id)
+          .map((ast) => ({
+            ...ast,
+            servicesCount: store.services.filter((s) => s.assetId === ast.id).length,
+          }));
+        findings = store.findings
+          .filter((f) => f.assessmentId === id)
+          .map((f) => {
+            const risk = store.riskScores.find((r) => r.findingId === f.id);
+            const rem = store.remediations.find((r) => r.findingId === f.id);
+            return {
+              ...f,
+              riskScore: risk?.score ?? null,
+              remediationTitle: rem?.title ?? null,
+              remediationSteps: rem?.steps ?? null,
+              remediationStatus: rem?.status ?? null,
+            };
+          });
       }
     }
 
     if (!assessment) {
-      assessment = {
-        id,
-        name: "Autonomous Infrastructure Threat Modeling & Pentest",
-        status: "COMPLETED",
-        mode: "demo",
-        rulesOfEngagement: "Authorized testing only.",
-        authorizationConfirmed: true,
-        authorizationNote: "Authorized by Lab Director per ref ITA1405-DEMO.",
-        startedAt: new Date(Date.now() - 3600000).toISOString(),
-        finishedAt: new Date().toISOString(),
-      };
-      targets = [
-        { type: "domain", value: "demo.authorized-lab.local", criticality: 5, verified: true, excluded: false },
-      ];
-      assets = [
-        { ip: "10.0.4.15", hostname: "api.demo.authorized-lab.local", criticality: 5, exposure: "internet", servicesCount: 3 },
-        { ip: "10.0.4.22", hostname: "auth.demo.authorized-lab.local", criticality: 4, exposure: "internet", servicesCount: 2 },
-      ];
-      findings = [
-        {
-          id: "f1",
-          title: "Spring Framework Remote Code Execution (Spring4Shell)",
-          severity: "critical",
-          cvss: 9.8,
-          riskScore: 98,
-          status: "open",
-          cve: "CVE-2022-22965",
-          cwe: "CWE-94",
-          description: "Spring MVC data binder parameter binding vulnerability.",
-          remediationTitle: "Upgrade Spring Framework and JDK Runtime",
-        },
-        {
-          id: "f2",
-          title: "PostgreSQL Database Exposed without Mandatory SSL",
-          severity: "high",
-          cvss: 7.5,
-          riskScore: 82,
-          status: "open",
-          cwe: "CWE-319",
-          description: "Unencrypted database port.",
-          remediationTitle: "Enforce TLS in PostgreSQL",
-        },
-      ];
+      return NextResponse.json({ success: false, error: "Assessment not found" }, { status: 404 });
     }
 
     const totalFindings = findings.length;
@@ -98,15 +118,29 @@ export async function GET(
     const low = findings.filter((f) => f.severity === "low").length;
     const info = findings.filter((f) => f.severity === "info").length;
     const resolved = findings.filter((f) => f.status === "resolved").length;
-    const open = findings.filter((f) => f.status === "open").length;
+    const open = findings.filter((f) => f.status === "open" || f.status === "reopened" || f.status === "remediating").length;
     const falsePositive = findings.filter((f) => f.status === "false_positive").length;
+
+    const activeScores = findings
+      .filter((f) => f.status !== "false_positive" && typeof f.riskScore === "number")
+      .map((f) => f.riskScore as number);
+    const overallRiskScore =
+      activeScores.length > 0
+        ? Math.max(...activeScores)
+        : critical > 0
+        ? 94
+        : high > 0
+        ? 78
+        : totalFindings > 0
+        ? 45
+        : 0;
 
     const reportData: ReportData = {
       assessment,
       scope: targets,
       assets: assets.map((a) => ({
         ...a,
-        servicesCount: a.servicesCount || 2,
+        servicesCount: typeof a.servicesCount === "number" ? a.servicesCount : 0,
       })),
       findings,
       summary: {
@@ -119,7 +153,7 @@ export async function GET(
         resolved,
         open,
         falsePositive,
-        overallRiskScore: critical > 0 ? 94 : high > 0 ? 78 : 45,
+        overallRiskScore,
       },
     };
 
@@ -133,7 +167,17 @@ export async function GET(
       });
     }
 
-    if (format === "html" || format === "pdf") {
+    if (format === "pdf") {
+      const pdfBuffer = await generateReportPDFBuffer(reportData);
+      return new NextResponse(new Uint8Array(pdfBuffer), {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `attachment; filename="aeha-report-${id}.pdf"`,
+        },
+      });
+    }
+
+    if (format === "html") {
       const html = generateExecutiveHTML(reportData);
       return new NextResponse(html, {
         headers: {

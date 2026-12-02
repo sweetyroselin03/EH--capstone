@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, schema } from "@/lib/db";
+import { getMemoryStore } from "@/lib/db/memory-store";
 import { hashPassword } from "@/lib/auth";
 import { logAuditEvent } from "@/lib/audit/logger";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -48,7 +49,6 @@ export async function POST(req: NextRequest) {
     const normalizedEmail = email.toLowerCase().trim();
 
     if (process.env.DATABASE_URL) {
-      // Check if user already exists
       const existing = await db
         .select()
         .from(schema.users)
@@ -90,13 +90,32 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Fallback when DB is in memory
+    const store = getMemoryStore();
+    if (store.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+      return NextResponse.json(
+        { success: false, error: "An account with this email already exists." },
+        { status: 400 }
+      );
+    }
+
+    const userId = crypto.randomUUID();
+    store.users.push({
+      id: userId,
+      name,
+      email: normalizedEmail,
+      passwordHash: hashPassword(password),
+      role: "VIEWER",
+      status: "PENDING_APPROVAL",
+      createdAt: new Date(),
+    });
+
     await logAuditEvent({
       actorType: "user",
+      actorId: userId,
       action: "USER_REGISTER",
       entityType: "user",
-      entityId: "demo-user",
-      details: { email: normalizedEmail, status: "PENDING_APPROVAL" },
+      entityId: userId,
+      details: { email: normalizedEmail, role: "VIEWER", status: "PENDING_APPROVAL" },
       ip,
     });
 

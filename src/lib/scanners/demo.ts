@@ -5,11 +5,15 @@ export class DemoScanner implements ScannerAdapter {
 
   async discover(scope: any[]): Promise<NormalizedAsset[]> {
     // Generate realistic simulated assets based on the defined scope
-    const target = scope[0]?.value || "demo.lab.local";
+    const domainEntry = (scope || []).find(
+      (s) => !s.excluded && (s.type === "domain" || s.type === "url")
+    );
+    const target = domainEntry?.value || "demo.authorized-lab.local";
+    const cleanDomain = target.replace(/^https?:\/\//, "").replace(/^\*\./, "").split("/")[0].replace(/\.+$/, "");
 
     return [
       {
-        hostname: `api.${target.replace(/^https?:\/\//, "").split("/")[0]}`,
+        hostname: `api.${cleanDomain}`,
         ip: "10.0.4.15",
         osGuess: "Linux 5.15 (Ubuntu 22.04 LTS)",
         criticality: 5,
@@ -21,7 +25,7 @@ export class DemoScanner implements ScannerAdapter {
         ],
       },
       {
-        hostname: `auth.${target.replace(/^https?:\/\//, "").split("/")[0]}`,
+        hostname: `auth.${cleanDomain}`,
         ip: "10.0.4.22",
         osGuess: "Linux 5.10 (Debian 11)",
         criticality: 4,
@@ -32,7 +36,7 @@ export class DemoScanner implements ScannerAdapter {
         ],
       },
       {
-        hostname: `portal.${target.replace(/^https?:\/\//, "").split("/")[0]}`,
+        hostname: `portal.${cleanDomain}`,
         ip: "10.0.4.50",
         osGuess: "Linux (Alpine)",
         criticality: 3,

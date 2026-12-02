@@ -1,25 +1,19 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
+import { useEffect, useRef, useState, use } from "react";
 import Link from "next/link";
 import {
-  Target,
   Play,
   CheckCircle,
-  Clock,
-  ShieldAlert,
-  Server,
-  Layers,
-  FileText,
-  AlertTriangle,
-  History,
-  Lock,
-  ArrowRight,
   RefreshCw,
   Download,
   ThumbsUp,
   ThumbsDown,
   Sparkles,
+  ShieldCheck,
+  ShieldAlert,
+  Wrench,
+  RotateCcw,
 } from "lucide-react";
 import { formatStatus, formatSeverity, formatDate } from "@/lib/utils";
 
@@ -35,6 +29,14 @@ const WORKFLOW_STEPS = [
   "COMPLETED",
 ];
 
+const AUTO_ADVANCE_STATES = new Set([
+  "DRAFT",
+  "SCOPE_VALIDATED",
+  "RECON",
+  "SCANNING",
+  "ANALYZING",
+]);
+
 export default function AssessmentDetailPage({
   params,
 }: {
@@ -44,10 +46,20 @@ export default function AssessmentDetailPage({
 
   const [activeTab, setActiveTab] = useState<string>("overview");
   const [data, setData] = useState<any>(null);
-  const [userRole, setUserRole] = useState<string>("ADMIN");
+  const [userRole, setUserRole] = useState<string>("VIEWER");
   const [loading, setLoading] = useState<boolean>(true);
   const [advancing, setAdvancing] = useState<boolean>(false);
+  const [reassessing, setReassessing] = useState<boolean>(false);
+  const [updatingRemId, setUpdatingRemId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Audit verify state
+  const [verifyingAudit, setVerifyingAudit] = useState<boolean>(false);
+  const [auditVerifyResult, setAuditVerifyResult] = useState<{
+    verified: boolean;
+    message: string;
+  } | null>(null);
 
   // Approval modal state
   const [approvalModal, setApprovalModal] = useState<{
@@ -57,6 +69,8 @@ export default function AssessmentDetailPage({
     decision: "approved" | "rejected";
   } | null>(null);
   const [approvalReason, setApprovalReason] = useState<string>("");
+
+  const advancingRef = useRef<boolean>(false);
 
   const fetchAssessment = async () => {
     try {
@@ -69,6 +83,8 @@ export default function AssessmentDetailPage({
 
       if (json.success && json.data) {
         setData(json.data);
+      } else if (!json.success && json.error) {
+        setErrorMessage(json.error);
       }
       if (profJson.success && profJson.user) {
         setUserRole(profJson.user.role);
@@ -85,25 +101,72 @@ export default function AssessmentDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  // Self-driving workflow loop while page is open (works on Vercel Hobby without relying on frequent cron)
+  useEffect(() => {
+    if (loading || !data?.assessment) return;
+    if (userRole === "VIEWER") return;
+
+    const status = data.assessment.status;
+    const hasApprovals = (data.approvals || []).length > 0;
+    const shouldAutoAdvance =
+      AUTO_ADVANCE_STATES.has(status) ||
+      (status === "REMEDIATING" && !hasApprovals);
+
+    if (!shouldAutoAdvance || advancingRef.current) return;
+
+    const timer = setTimeout(async () => {
+      if (advancingRef.current) return;
+      advancingRef.current = true;
+      setAdvancing(true);
+      try {
+        const res = await fetch(`/api/jobs/${id}/advance`, { method: "POST" });
+        const json = await res.json();
+        if (json.message) {
+          setActionMessage(json.message);
+        }
+        if (!json.success && json.error) {
+          setErrorMessage(json.error);
+        }
+        await fetchAssessment();
+      } catch (err: any) {
+        setErrorMessage(`Advance error: ${err.message}`);
+      } finally {
+        advancingRef.current = false;
+        setAdvancing(false);
+      }
+    }, 450);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, data?.assessment?.status, userRole, id]);
+
   const handleAdvanceStep = async () => {
+    if (advancingRef.current) return;
+    advancingRef.current = true;
     setAdvancing(true);
     setActionMessage(null);
+    setErrorMessage(null);
     try {
       const res = await fetch(`/api/jobs/${id}/advance`, { method: "POST" });
       const json = await res.json();
       if (json.message) {
         setActionMessage(json.message);
       }
+      if (!json.success && json.error) {
+        setErrorMessage(json.error);
+      }
       await fetchAssessment();
     } catch (err: any) {
-      setActionMessage(`Advance error: ${err.message}`);
+      setErrorMessage(`Advance error: ${err.message}`);
     } finally {
+      advancingRef.current = false;
       setAdvancing(false);
     }
   };
 
   const handleApprovalSubmit = async () => {
     if (!approvalModal || !approvalReason.trim()) return;
+    setErrorMessage(null);
 
     try {
       const res = await fetch(`/api/approvals/${approvalModal.remediationId}`, {
@@ -115,13 +178,78 @@ export default function AssessmentDetailPage({
         }),
       });
       const json = await res.json();
-      if (json.success) {
-        setApprovalModal(null);
-        setApprovalReason("");
-        await fetchAssessment();
+      if (!res.ok || !json.success) {
+        setErrorMessage(json.error || "Approval decision failed.");
+        return;
       }
-    } catch (err) {
-      console.error("Approval decision failed:", err);
+      setActionMessage(`Remediation "${approvalModal.title}" ${approvalModal.decision}.`);
+      setApprovalModal(null);
+      setApprovalReason("");
+      await fetchAssessment();
+    } catch (err: any) {
+      setErrorMessage(`Approval decision failed: ${err.message}`);
+    }
+  };
+
+  const handleMarkRemediationDone = async (remediationId: string, title: string) => {
+    setUpdatingRemId(remediationId);
+    setErrorMessage(null);
+    try {
+      const res = await fetch(`/api/remediations/${remediationId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "done" }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setErrorMessage(json.error || "Failed to mark remediation done.");
+        return;
+      }
+      setActionMessage(`Marked "${title}" as done. Run Reassessment to verify resolution.`);
+      await fetchAssessment();
+    } catch (err: any) {
+      setErrorMessage(`Update failed: ${err.message}`);
+    } finally {
+      setUpdatingRemId(null);
+    }
+  };
+
+  const handleRunReassessment = async () => {
+    setReassessing(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch(`/api/assessments/${id}/reassess`, { method: "POST" });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setErrorMessage(json.error || "Reassessment failed.");
+        return;
+      }
+      setActionMessage(json.message || "Reassessment completed.");
+      await fetchAssessment();
+    } catch (err: any) {
+      setErrorMessage(`Reassessment error: ${err.message}`);
+    } finally {
+      setReassessing(false);
+    }
+  };
+
+  const handleVerifyAuditChain = async () => {
+    setVerifyingAudit(true);
+    setAuditVerifyResult(null);
+    try {
+      const res = await fetch("/api/audit/verify");
+      const json = await res.json();
+      setAuditVerifyResult({
+        verified: Boolean(json.verified),
+        message: json.message || "Verification completed.",
+      });
+    } catch (err: any) {
+      setAuditVerifyResult({
+        verified: false,
+        message: `Verification failed: ${err.message}`,
+      });
+    } finally {
+      setVerifyingAudit(false);
     }
   };
 
@@ -136,9 +264,24 @@ export default function AssessmentDetailPage({
     );
   }
 
-  const assessment = data?.assessment || {};
+  if (!data?.assessment) {
+    return (
+      <div className="p-6 max-w-4xl mx-auto">
+        <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-6 text-sm text-destructive space-y-2">
+          <div className="font-bold font-mono">Assessment Not Found</div>
+          <div className="text-xs">{errorMessage || "Could not load the requested assessment."}</div>
+          <Link href="/assessments" className="inline-block text-xs underline text-primary pt-2">
+            Return to Assessments
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const assessment = data.assessment;
   const currentStepIndex = WORKFLOW_STEPS.indexOf(assessment.status);
   const statusFmt = formatStatus(assessment.status);
+  const pendingApprovalsCount = (data?.approvals || []).filter((a: any) => !a.decision).length;
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
@@ -170,27 +313,53 @@ export default function AssessmentDetailPage({
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
 
-          {userRole !== "VIEWER" && assessment.status !== "COMPLETED" && assessment.status !== "FAILED" && (
-            <button
-              onClick={handleAdvanceStep}
-              disabled={advancing}
-              className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:opacity-90 shadow-xs disabled:opacity-50 transition-opacity"
-            >
-              {advancing ? (
-                <>
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  <span>Advancing Workflow...</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>Execute Next Step</span>
-                </>
-              )}
-            </button>
-          )}
+          {userRole !== "VIEWER" &&
+            (assessment.status === "REMEDIATING" || assessment.status === "COMPLETED") && (
+              <button
+                onClick={handleRunReassessment}
+                disabled={reassessing}
+                className="flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3.5 py-2 text-xs font-bold text-primary hover:bg-primary/20 disabled:opacity-50"
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${reassessing ? "animate-spin" : ""}`} />
+                <span>{reassessing ? "Reassessing..." : "Run Reassessment"}</span>
+              </button>
+            )}
+
+          {userRole !== "VIEWER" &&
+            assessment.status !== "COMPLETED" &&
+            assessment.status !== "FAILED" &&
+            assessment.status !== "CANCELLED" && (
+              <button
+                onClick={handleAdvanceStep}
+                disabled={advancing || (assessment.status === "AWAITING_APPROVAL" && pendingApprovalsCount > 0)}
+                className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:opacity-90 shadow-xs disabled:opacity-50 transition-opacity"
+              >
+                {advancing ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>Advancing Workflow...</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>
+                      {assessment.status === "AWAITING_APPROVAL" && pendingApprovalsCount > 0
+                        ? `Awaiting ${pendingApprovalsCount} Approval(s)`
+                        : "Execute Next Step"}
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
         </div>
       </div>
+
+      {errorMessage && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive flex items-center gap-2 font-mono">
+          <ShieldAlert className="h-4 w-4 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
 
       {actionMessage && (
         <div className="rounded-lg border border-primary/30 bg-primary/10 p-3 text-xs text-primary flex items-center gap-2 font-mono">
@@ -204,7 +373,7 @@ export default function AssessmentDetailPage({
         <div className="text-[11px] font-mono uppercase text-muted-foreground mb-3 flex items-center justify-between">
           <span>Autonomous State Machine Trajectory:</span>
           <span>
-            {currentStepIndex >= 0 ? `${currentStepIndex + 1} of ${WORKFLOW_STEPS.length} Completed / Active` : ""}
+            {currentStepIndex >= 0 ? `${currentStepIndex + 1} of ${WORKFLOW_STEPS.length} Completed / Active` : assessment.status}
           </span>
         </div>
 
@@ -245,13 +414,14 @@ export default function AssessmentDetailPage({
           { id: "findings", label: "Findings & Triage", count: data?.findings?.length },
           { id: "risk", label: "Risk Prioritization", count: null },
           { id: "remediation", label: "Remediation Tracker", count: null },
-          { id: "approvals", label: "Approvals Inbox", count: data?.approvals?.filter((a: any) => !a.decision).length },
+          { id: "approvals", label: "Approvals Inbox", count: pendingApprovalsCount },
           { id: "report", label: "Reports & Export", count: null },
+          { id: "audit", label: "Audit Trail", count: data?.auditLogs?.length },
         ].map((tab) => (
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-xs font-medium transition-colors ${
+            className={`flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
               activeTab === tab.id
                 ? "border-primary text-primary font-semibold"
                 : "border-transparent text-muted-foreground hover:text-foreground"
@@ -274,7 +444,7 @@ export default function AssessmentDetailPage({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="md:col-span-2 space-y-6">
             <div className="rounded-xl border border-border bg-card p-5 shadow-xs space-y-4">
-              <h3 className="text-sm font-semibold text-foreground">Assessment Rules & Scope Summary</h3>
+              <h3 className="text-sm font-semibold text-foreground">Assessment Rules &amp; Scope Summary</h3>
               <p className="text-xs text-muted-foreground leading-relaxed font-sans">
                 {assessment.rulesOfEngagement}
               </p>
@@ -288,7 +458,11 @@ export default function AssessmentDetailPage({
                       <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
                         <span>Type: {t.type}</span>
                         <span>Criticality: {t.criticality}/5</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">● Verified</span>
+                        {t.excluded ? (
+                          <span className="text-amber-600 dark:text-amber-400 font-medium">● Excluded</span>
+                        ) : (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">● Verified</span>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -299,23 +473,23 @@ export default function AssessmentDetailPage({
             <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
               <h3 className="text-sm font-semibold text-foreground mb-3">State Machine Workflow Actions</h3>
               <p className="text-xs text-muted-foreground mb-4">
-                The state machine enforces stepwise transitions. Use the advance button above or trigger via Vercel Cron.
+                The state machine drives stepwise transitions automatically while this console is open, pausing only at human approval gates.
               </p>
               <div className="space-y-2 text-xs font-mono">
                 <div className="p-2.5 rounded border border-border bg-muted/40 text-foreground">
-                  <span className="text-primary font-bold">DRAFT → SCOPE_VALIDATED:</span> Runs Scope Guard, re-resolves DNS, blocks private/metadata IP in passive mode.
+                  <span className="text-primary font-bold">DRAFT → SCOPE_VALIDATED:</span> Runs Scope Guard, validates targets, blocks private/metadata IP in passive mode.
                 </div>
                 <div className="p-2.5 rounded border border-border bg-muted/40 text-foreground">
-                  <span className="text-primary font-bold">SCOPE_VALIDATED → RECON:</span> Asset discovery adapter runs and maps open service ports.
-                </div>
-                <div className="p-2.5 rounded border border-border bg-muted/40 text-foreground">
-                  <span className="text-primary font-bold">RECON → SCANNING:</span> Vulnerability scanners inspect ports and test non-intrusively.
+                  <span className="text-primary font-bold">SCOPE_VALIDATED → RECON → SCANNING:</span> Asset discovery maps open service ports and inspects targets non-intrusively.
                 </div>
                 <div className="p-2.5 rounded border border-border bg-muted/40 text-foreground">
                   <span className="text-primary font-bold">SCANNING → ANALYZING:</span> AI filters false positives, deduplicates identical CVEs, ranks risk.
                 </div>
                 <div className="p-2.5 rounded border border-border bg-muted/40 text-foreground">
                   <span className="text-primary font-bold">ANALYZING → AWAITING_APPROVAL:</span> Halts for human review on all sensitive actions.
+                </div>
+                <div className="p-2.5 rounded border border-border bg-muted/40 text-foreground">
+                  <span className="text-primary font-bold">REMEDIATING → REASSESSING → COMPLETED:</span> Verifies done remediations (resolved) or unfixed/rejected ones (reopened).
                 </div>
               </div>
             </div>
@@ -349,7 +523,7 @@ export default function AssessmentDetailPage({
                   target="_blank"
                   className="flex items-center justify-between rounded border border-border bg-muted/50 px-3 py-2 text-xs text-foreground hover:bg-muted"
                 >
-                  <span>Download Executive Report (HTML/PDF)</span>
+                  <span>Download Executive Report (PDF)</span>
                   <Download className="h-3.5 w-3.5 text-primary" />
                 </a>
                 <a
@@ -376,44 +550,53 @@ export default function AssessmentDetailPage({
       {activeTab === "assets" && (
         <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
           <div className="p-4 border-b border-border">
-            <h3 className="text-sm font-semibold text-foreground">Discovered Asset Inventory & Attack Surface</h3>
+            <h3 className="text-sm font-semibold text-foreground">Discovered Asset Inventory &amp; Attack Surface</h3>
             <p className="text-xs text-muted-foreground">Assets discovered within authorized scope during reconnaissance step</p>
           </div>
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-border bg-muted/40 text-muted-foreground uppercase font-mono">
-              <tr>
-                <th className="py-2.5 px-4">Hostname / Domain</th>
-                <th className="py-2.5 px-4">IP Address</th>
-                <th className="py-2.5 px-4">OS / Platform Guess</th>
-                <th className="py-2.5 px-4">Exposure</th>
-                <th className="py-2.5 px-4">Criticality</th>
-                <th className="py-2.5 px-4">Discovered Services</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border font-sans">
-              {(data?.assets || []).map((ast: any) => (
-                <tr key={ast.id} className="hover:bg-muted/50 transition-colors">
-                  <td className="py-3 px-4 font-semibold text-foreground">{ast.hostname || "N/A"}</td>
-                  <td className="py-3 px-4 font-mono text-primary font-bold">{ast.ip}</td>
-                  <td className="py-3 px-4 text-foreground">{ast.osGuess || "Linux/Cloud"}</td>
-                  <td className="py-3 px-4 font-mono uppercase text-muted-foreground">{ast.exposure}</td>
-                  <td className="py-3 px-4 font-mono text-foreground">{ast.criticality}/5</td>
-                  <td className="py-3 px-4">
-                    <div className="flex flex-wrap gap-1.5">
-                      {(ast.services || []).map((s: any, idx: number) => (
-                        <span key={idx} className="rounded border border-border bg-muted px-2 py-0.5 text-[10px] font-mono text-foreground">
-                          {s.port}/{s.name} ({s.product || "service"})
-                        </span>
-                      ))}
-                      {(!ast.services || ast.services.length === 0) && (
-                        <span className="text-muted-foreground text-[11px]">80/tcp, 443/tcp, 8080/tcp</span>
-                      )}
-                    </div>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border bg-muted/40 text-muted-foreground uppercase font-mono">
+                <tr>
+                  <th className="py-2.5 px-4">Hostname / Domain</th>
+                  <th className="py-2.5 px-4">IP Address</th>
+                  <th className="py-2.5 px-4">OS / Platform Guess</th>
+                  <th className="py-2.5 px-4">Exposure</th>
+                  <th className="py-2.5 px-4">Criticality</th>
+                  <th className="py-2.5 px-4">Discovered Services</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border font-sans">
+                {(data?.assets || []).map((ast: any) => (
+                  <tr key={ast.id} className="hover:bg-muted/50 transition-colors">
+                    <td className="py-3 px-4 font-semibold text-foreground">{ast.hostname || "N/A"}</td>
+                    <td className="py-3 px-4 font-mono text-primary font-bold">{ast.ip}</td>
+                    <td className="py-3 px-4 text-foreground">{ast.osGuess || "Linux/Cloud"}</td>
+                    <td className="py-3 px-4 font-mono uppercase text-muted-foreground">{ast.exposure}</td>
+                    <td className="py-3 px-4 font-mono text-foreground">{ast.criticality}/5</td>
+                    <td className="py-3 px-4">
+                      <div className="flex flex-wrap gap-1.5">
+                        {(ast.services || []).map((s: any, idx: number) => (
+                          <span key={idx} className="rounded border border-border bg-muted px-2 py-0.5 text-[10px] font-mono text-foreground">
+                            {s.port}/{s.name} ({s.product || "service"})
+                          </span>
+                        ))}
+                        {(!ast.services || ast.services.length === 0) && (
+                          <span className="text-muted-foreground text-[11px]">No open services recorded</span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {(!data?.assets || data.assets.length === 0) && (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-xs text-muted-foreground">
+                      No assets discovered yet. Reconnaissance populates this inventory.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -423,7 +606,7 @@ export default function AssessmentDetailPage({
           <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
             <div className="p-4 border-b border-border flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-foreground">Normalized Vulnerabilities & Findings</h3>
+                <h3 className="text-sm font-semibold text-foreground">Normalized Vulnerabilities &amp; Findings</h3>
                 <p className="text-xs text-muted-foreground">AI-normalized findings with duplicate clustering and false-positive classification</p>
               </div>
               <span className="text-xs font-mono text-muted-foreground">
@@ -431,64 +614,76 @@ export default function AssessmentDetailPage({
               </span>
             </div>
 
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-border bg-muted/40 text-muted-foreground uppercase font-mono">
-                <tr>
-                  <th className="py-2.5 px-4">Severity</th>
-                  <th className="py-2.5 px-4">Finding Title</th>
-                  <th className="py-2.5 px-4">CVSS / CVE</th>
-                  <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-4">AI Confidence</th>
-                  <th className="py-2.5 px-4">FP Probability</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border font-sans">
-                {(data?.findings || []).map((f: any) => {
-                  const sevFmt = formatSeverity(f.severity);
-                  return (
-                    <tr key={f.id} className="hover:bg-muted/50 transition-colors">
-                      <td className="py-3 px-4">
-                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${sevFmt.badgeClass}`}>
-                          {sevFmt.label}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 max-w-md">
-                        <div className="font-semibold text-foreground">{f.title}</div>
-                        <div className="text-[11px] text-muted-foreground truncate mt-0.5">{f.description}</div>
-                        {f.duplicateOf && (
-                          <div className="mt-1 text-[10px] text-amber-600 dark:text-amber-400 font-mono">
-                            ↳ [AI DUP CLUSTER] Duplicate of finding {f.duplicateOf.slice(0, 8)}...
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-foreground">
-                        <div>CVSS: {f.cvss ?? "N/A"}</div>
-                        <div className="text-muted-foreground text-[10px]">{f.cve || f.cwe || "N/A"}</div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="font-mono text-[11px] uppercase rounded border border-border bg-muted px-2 py-0.5 text-foreground">
-                          {f.status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-primary font-bold">
-                        {f.aiConfidence ? `${(f.aiConfidence * 100).toFixed(0)}%` : "95% (Rule)"}
-                      </td>
-                      <td className="py-3 px-4 font-mono">
-                        {f.fpProbability && f.fpProbability > 0.5 ? (
-                          <span className="text-amber-600 dark:text-amber-400 font-bold">
-                            {(f.fpProbability * 100).toFixed(0)}% (FP)
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border bg-muted/40 text-muted-foreground uppercase font-mono">
+                  <tr>
+                    <th className="py-2.5 px-4">Severity</th>
+                    <th className="py-2.5 px-4">Finding Title</th>
+                    <th className="py-2.5 px-4">CVSS / CVE</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4">AI Confidence</th>
+                    <th className="py-2.5 px-4">FP Probability</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border font-sans">
+                  {(data?.findings || []).map((f: any) => {
+                    const sevFmt = formatSeverity(f.severity);
+                    const stFmt = formatStatus(f.status);
+                    return (
+                      <tr key={f.id} className="hover:bg-muted/50 transition-colors">
+                        <td className="py-3 px-4">
+                          <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${sevFmt.badgeClass}`}>
+                            {sevFmt.label}
                           </span>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {f.fpProbability ? `${(f.fpProbability * 100).toFixed(0)}%` : "5%"}
+                        </td>
+                        <td className="py-3 px-4 max-w-md">
+                          <Link href={`/findings/${f.id}`} className="font-semibold text-foreground hover:text-primary">
+                            {f.title}
+                          </Link>
+                          <div className="text-[11px] text-muted-foreground truncate mt-0.5">{f.description}</div>
+                          {f.duplicateOf && (
+                            <div className="mt-1 text-[10px] text-amber-600 dark:text-amber-400 font-mono">
+                              ↳ [AI DUP CLUSTER] Duplicate of finding {f.duplicateOf.slice(0, 8)}...
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-foreground">
+                          <div>CVSS: {f.cvss ?? "N/A"}</div>
+                          <div className="text-muted-foreground text-[10px]">{f.cve || f.cwe || "N/A"}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-mono font-bold ${stFmt.class}`}>
+                            {stFmt.label}
                           </span>
-                        )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-primary font-bold">
+                          {f.aiConfidence ? `${(f.aiConfidence * 100).toFixed(0)}%` : "95% (Rule)"}
+                        </td>
+                        <td className="py-3 px-4 font-mono">
+                          {f.fpProbability && f.fpProbability > 0.5 ? (
+                            <span className="text-amber-600 dark:text-amber-400 font-bold">
+                              {(f.fpProbability * 100).toFixed(0)}% (FP)
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              {f.fpProbability ? `${(f.fpProbability * 100).toFixed(0)}%` : "5%"}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {(!data?.findings || data.findings.length === 0) && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-xs text-muted-foreground">
+                        No findings recorded yet.
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -547,6 +742,12 @@ export default function AssessmentDetailPage({
                   </div>
                 );
               })}
+
+            {(data?.findings || []).filter((f: any) => f.riskScore).length === 0 && (
+              <div className="p-8 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl">
+                Risk scores will appear once AI analysis completes.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -554,9 +755,25 @@ export default function AssessmentDetailPage({
       {/* TAB 5: REMEDIATION TRACKER */}
       {activeTab === "remediation" && (
         <div className="space-y-4">
-          <div className="p-4 rounded-xl border border-border bg-card shadow-xs">
-            <h3 className="text-sm font-semibold text-foreground">Intelligent Remediation Action Plans</h3>
-            <p className="text-xs text-muted-foreground">Concrete steps generated autonomously by AI model and security rule engine</p>
+          <div className="p-4 rounded-xl border border-border bg-card shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">Intelligent Remediation Action Plans</h3>
+              <p className="text-xs text-muted-foreground">
+                Mark remediations done once applied, then run reassessment to verify findings as resolved or reopened
+              </p>
+            </div>
+
+            {userRole !== "VIEWER" && (data?.findings || []).some((f: any) => f.remediation) && (
+              <button
+                type="button"
+                onClick={handleRunReassessment}
+                disabled={reassessing}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-2 text-xs font-bold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${reassessing ? "animate-spin" : ""}`} />
+                <span>{reassessing ? "Running Reassessment..." : "Reassess Remediations"}</span>
+              </button>
+            )}
           </div>
 
           <div className="space-y-4">
@@ -564,11 +781,20 @@ export default function AssessmentDetailPage({
               .filter((f: any) => f.remediation)
               .map((f: any) => {
                 const rem = f.remediation;
+                const canMarkDone =
+                  userRole !== "VIEWER" &&
+                  rem.status !== "done" &&
+                  rem.status !== "verified" &&
+                  rem.status !== "pending_approval" &&
+                  rem.status !== "rejected";
+
                 return (
                   <div key={rem.id} className="rounded-xl border border-border bg-card p-5 shadow-xs space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border pb-3">
                       <div>
-                        <div className="text-xs text-muted-foreground font-mono">Remediation for: {f.title}</div>
+                        <div className="text-xs text-muted-foreground font-mono">
+                          Remediation for: {f.title} (Finding: <span className="font-semibold text-foreground">{f.status}</span>)
+                        </div>
                         <div className="text-sm font-bold text-foreground">{rem.title}</div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -580,6 +806,17 @@ export default function AssessmentDetailPage({
                         <span className="font-mono text-[11px] uppercase rounded border border-border bg-muted px-2 py-0.5 text-foreground font-semibold">
                           {rem.status}
                         </span>
+                        {canMarkDone && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkRemediationDone(rem.id, rem.title)}
+                            disabled={updatingRemId === rem.id}
+                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            <Wrench className="h-3 w-3" />
+                            <span>{updatingRemId === rem.id ? "Saving..." : "Mark Done"}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -594,6 +831,12 @@ export default function AssessmentDetailPage({
                   </div>
                 );
               })}
+
+            {(data?.findings || []).filter((f: any) => f.remediation).length === 0 && (
+              <div className="p-8 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl">
+                Remediation plans will appear once AI analysis completes.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -620,7 +863,7 @@ export default function AssessmentDetailPage({
                   </div>
                   <div className="text-sm font-bold text-foreground">{app.title}</div>
                   <div className="text-xs text-muted-foreground mt-1">
-                    Status: <span className="font-mono text-foreground font-semibold">{app.decision || app.status || "Pending Analyst Sign-off"}</span>
+                    Status: <span className="font-mono text-foreground font-semibold uppercase">{app.decision || app.status || "Pending Analyst Sign-off"}</span>
                   </div>
                   {app.reason && (
                     <div className="mt-2 text-xs font-mono text-foreground bg-muted p-2 rounded border border-border">
@@ -689,7 +932,7 @@ export default function AssessmentDetailPage({
                 className="flex items-center justify-between rounded-lg border border-border bg-card p-4 hover:border-primary transition-colors"
               >
                 <div>
-                  <div className="text-xs font-bold text-foreground">Executive Report (HTML / PDF)</div>
+                  <div className="text-xs font-bold text-foreground">Executive Report (PDF)</div>
                   <div className="text-[11px] text-muted-foreground mt-0.5">Formal executive and board summary</div>
                 </div>
                 <Download className="h-4 w-4 text-primary" />
@@ -716,6 +959,81 @@ export default function AssessmentDetailPage({
                 </div>
                 <Download className="h-4 w-4 text-amber-500" />
               </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: AUDIT TRAIL */}
+      {activeTab === "audit" && (
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl border border-border bg-card shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">Assessment Cryptographic Audit Trail</h3>
+              <p className="text-xs text-muted-foreground">
+                SHA-256 hash-chained events recorded for this assessment, its findings, and human approvals
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleVerifyAuditChain}
+              disabled={verifyingAudit}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-2 text-xs font-bold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>{verifyingAudit ? "Verifying..." : "Verify Integrity"}</span>
+            </button>
+          </div>
+
+          {auditVerifyResult && (
+            <div
+              className={`rounded-xl border p-3 text-xs font-mono ${
+                auditVerifyResult.verified
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-destructive/40 bg-destructive/10 text-destructive"
+              }`}
+            >
+              {auditVerifyResult.message}
+            </div>
+          )}
+
+          <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border bg-muted/40 text-muted-foreground uppercase font-mono">
+                  <tr>
+                    <th className="py-2.5 px-3">Timestamp</th>
+                    <th className="py-2.5 px-3">Actor</th>
+                    <th className="py-2.5 px-3">Action</th>
+                    <th className="py-2.5 px-3">Entity</th>
+                    <th className="py-2.5 px-3">Hash (SHA-256)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border font-mono text-[11px]">
+                  {(data?.auditLogs || []).map((log: any) => (
+                    <tr key={log.id} className="hover:bg-muted/50">
+                      <td className="py-2.5 px-3 text-muted-foreground whitespace-nowrap">
+                        {formatDate(log.ts)}
+                      </td>
+                      <td className="py-2.5 px-3 uppercase text-foreground">{log.actorType}</td>
+                      <td className="py-2.5 px-3 font-semibold text-foreground">{log.action}</td>
+                      <td className="py-2.5 px-3 text-muted-foreground">
+                        {log.entityType}:{String(log.entityId).slice(0, 12)}
+                      </td>
+                      <td className="py-2.5 px-3 text-primary font-bold">
+                        {log.hash ? `${log.hash.slice(0, 16)}...` : "N/A"}
+                      </td>
+                    </tr>
+                  ))}
+                  {(!data?.auditLogs || data.auditLogs.length === 0) && (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-xs text-muted-foreground font-sans">
+                        No audit entries recorded for this assessment yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

@@ -341,6 +341,7 @@ Determine:
         model,
         schema: FindingEvaluationSchema,
         prompt,
+        abortSignal: AbortSignal.timeout(5000),
       });
 
       return {

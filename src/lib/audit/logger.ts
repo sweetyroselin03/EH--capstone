@@ -2,14 +2,24 @@ import { db, schema } from "../db";
 import { desc } from "drizzle-orm";
 import { computeAuditHash, GENESIS_HASH, AuditEntryData, AuditLogRow } from "./hasher";
 
-// In-memory fallback ring buffer for offline/demo/testing modes
-const memoryAuditLog: AuditLogRow[] = [];
+const globalForAudit = globalThis as unknown as {
+  __aehaMemoryAuditLog?: AuditLogRow[];
+};
+
+function getAuditBuffer(): AuditLogRow[] {
+  if (!globalForAudit.__aehaMemoryAuditLog) {
+    globalForAudit.__aehaMemoryAuditLog = [];
+  }
+  return globalForAudit.__aehaMemoryAuditLog;
+}
 
 export async function logAuditEvent(
   data: Omit<AuditEntryData, "ts"> & { ts?: string | Date }
 ): Promise<AuditLogRow> {
-  const ts = data.ts || new Date();
+  const memoryAuditLog = getAuditBuffer();
+  let tsDate = data.ts ? new Date(data.ts) : new Date();
   let prevHash = GENESIS_HASH;
+  let lastTsMs = 0;
 
   try {
     if (process.env.DATABASE_URL) {
@@ -21,22 +31,30 @@ export async function logAuditEvent(
 
       if (latest && latest.length > 0 && latest[0].hash) {
         prevHash = latest[0].hash;
+        lastTsMs = new Date(latest[0].ts).getTime();
       }
-    } else {
-      if (memoryAuditLog.length > 0) {
-        prevHash = memoryAuditLog[memoryAuditLog.length - 1].hash;
-      }
+    } else if (memoryAuditLog.length > 0) {
+      const last = memoryAuditLog[memoryAuditLog.length - 1];
+      prevHash = last.hash;
+      lastTsMs = new Date(last.ts).getTime();
     }
   } catch (err) {
     console.warn("Could not fetch previous audit hash; defaulting to genesis/memory:", err);
     if (memoryAuditLog.length > 0) {
-      prevHash = memoryAuditLog[memoryAuditLog.length - 1].hash;
+      const last = memoryAuditLog[memoryAuditLog.length - 1];
+      prevHash = last.hash;
+      lastTsMs = new Date(last.ts).getTime();
     }
+  }
+
+  // Ensure strictly monotonic timestamp so chain order is always deterministic
+  if (!data.ts && tsDate.getTime() <= lastTsMs) {
+    tsDate = new Date(lastTsMs + 1);
   }
 
   const hash = computeAuditHash(
     {
-      ts,
+      ts: tsDate,
       actorId: data.actorId,
       actorType: data.actorType,
       action: data.action,
@@ -50,7 +68,7 @@ export async function logAuditEvent(
 
   const entry: AuditLogRow = {
     id: crypto.randomUUID(),
-    ts,
+    ts: tsDate,
     actorId: data.actorId || null,
     actorType: data.actorType,
     action: data.action,
@@ -66,7 +84,7 @@ export async function logAuditEvent(
     if (process.env.DATABASE_URL) {
       await db.insert(schema.auditLogs).values({
         id: entry.id,
-        ts: typeof entry.ts === "string" ? new Date(entry.ts) : entry.ts,
+        ts: tsDate,
         actorId: entry.actorId,
         actorType: entry.actorType,
         action: entry.action,
@@ -87,6 +105,7 @@ export async function logAuditEvent(
 }
 
 export async function getAuditLogs(): Promise<AuditLogRow[]> {
+  const memoryAuditLog = getAuditBuffer();
   try {
     if (process.env.DATABASE_URL) {
       const rows = await db
@@ -111,5 +130,5 @@ export async function getAuditLogs(): Promise<AuditLogRow[]> {
 }
 
 export function getMemoryAuditLogs(): AuditLogRow[] {
-  return memoryAuditLog;
+  return getAuditBuffer();
 }

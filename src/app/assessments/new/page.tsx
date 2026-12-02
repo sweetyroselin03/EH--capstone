@@ -15,14 +15,45 @@ import {
   Server,
   Zap,
 } from "lucide-react";
+import {
+  ASSESSMENT_MODES,
+  AssessmentMode,
+  TARGET_TYPES,
+  TARGET_TYPE_LABELS,
+  TargetType,
+} from "@/lib/scope/constants";
 
 interface TargetItem {
   id: string;
-  type: "domain" | "ip" | "cidr" | "url";
+  type: TargetType;
   value: string;
   criticality: number;
   excluded: boolean;
 }
+
+const MODE_CARD_META: Record<
+  AssessmentMode,
+  { title: string; badge: string; icon: typeof Zap; desc: string }
+> = {
+  demo: {
+    title: "Safe Demo Mode",
+    badge: "DEFAULT / VERCEL",
+    icon: Zap,
+    desc: "Runs simulated realistic enterprise assets, open ports, Log4j/Spring4Shell CVEs, duplicate probes, and false positives for AI triage.",
+  },
+  passive: {
+    title: "Web Passive Scanner",
+    badge: "SAFE LIVE WEB",
+    icon: ShieldCheck,
+    desc: "Non-intrusive live HTTP checks: missing security headers, weak TLS, insecure cookie flags, server banner disclosure. Strictly no port scanning.",
+  },
+  worker: {
+    title: "Real Scanner Worker",
+    badge: "ISOLATED LAB",
+    icon: Server,
+    desc: "Dispatches jobs to external Kali/Docker scanner worker daemon running real Nmap and OWASP ZAP within an authorized lab subnet.",
+  },
+};
 
 export default function NewAssessmentWizard() {
   const router = useRouter();
@@ -32,7 +63,7 @@ export default function NewAssessmentWizard() {
 
   // Form State
   const [name, setName] = useState<string>("Infrastructure Security Assessment");
-  const [mode, setMode] = useState<"demo" | "passive" | "worker">("demo");
+  const [mode, setMode] = useState<AssessmentMode>("demo");
   const [rulesOfEngagement, setRulesOfEngagement] = useState<string>(
     "Authorized ethical penetration testing only. Strict non-destructive testing methodology. No distributed denial-of-service, no social engineering, no unauthorized exfiltration."
   );
@@ -58,6 +89,7 @@ export default function NewAssessmentWizard() {
   ]);
 
   const addTarget = () => {
+    setError(null);
     setTargets([
       ...targets,
       {
@@ -72,22 +104,61 @@ export default function NewAssessmentWizard() {
 
   const removeTarget = (id: string) => {
     if (targets.length === 1) return;
+    setError(null);
     setTargets(targets.filter((t) => t.id !== id));
   };
 
   const updateTarget = (id: string, updates: Partial<TargetItem>) => {
+    setError(null);
     setTargets(targets.map((t) => (t.id === id ? { ...t, ...updates } : t)));
+  };
+
+  const validateStepsForLaunch = (): string | null => {
+    const incompleteIssues: string[] = [];
+
+    // Step 1 validation
+    const trimmedName = name.trim();
+    const nonExcludedTargets = targets.filter((t) => !t.excluded);
+    if (trimmedName.length < 3) {
+      incompleteIssues.push("Step 1 (Scope Targets): Assessment name must be at least 3 characters.");
+    } else if (targets.some((t) => !t.value.trim())) {
+      incompleteIssues.push("Step 1 (Scope Targets): Every target entry must have a valid domain, IP, CIDR, or URL.");
+    } else if (nonExcludedTargets.length === 0) {
+      incompleteIssues.push("Step 1 (Scope Targets): At least one non-excluded target is required.");
+    }
+
+    // Step 2 validation
+    if (rulesOfEngagement.trim().length < 10) {
+      incompleteIssues.push("Step 2 (Rules of Engagement): Rules of Engagement text must be at least 10 characters.");
+    }
+
+    // Step 3 validation
+    if (!authorizationConfirmed && authorizationNote.trim().length < 5) {
+      incompleteIssues.push(
+        "Step 3 (Authorization Gate): You must provide a written authorization reference note (min 5 chars) and tick the authorization confirmation box."
+      );
+    } else if (!authorizationConfirmed) {
+      incompleteIssues.push(
+        "Step 3 (Authorization Gate): You must tick the authorization confirmation checkbox before launching."
+      );
+    } else if (authorizationNote.trim().length < 5) {
+      incompleteIssues.push(
+        "Step 3 (Authorization Gate): Written authorization reference note is required (at least 5 characters)."
+      );
+    }
+
+    if (incompleteIssues.length > 0) {
+      return `Cannot launch — incomplete steps: ${incompleteIssues.join(" ")}`;
+    }
+    return null;
   };
 
   const handleSubmit = async () => {
     setError(null);
-    if (!authorizationConfirmed) {
-      setError("Authorization Gate: You must confirm written authorization to test targets.");
-      return;
-    }
 
-    if (targets.some((t) => !t.value.trim())) {
-      setError("All target entries must contain a valid domain, IP, or CIDR value.");
+    const validationError = validateStepsForLaunch();
+    if (validationError) {
+      setError(validationError);
       return;
     }
 
@@ -98,11 +169,11 @@ export default function NewAssessmentWizard() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name,
+          name: name.trim(),
           mode,
-          rulesOfEngagement,
+          rulesOfEngagement: rulesOfEngagement.trim(),
           authorizationConfirmed,
-          authorizationNote,
+          authorizationNote: authorizationNote.trim(),
           targets: targets.map(({ type, value, criticality, excluded }) => ({
             type,
             value: value.trim(),
@@ -144,25 +215,33 @@ export default function NewAssessmentWizard() {
             { num: 3, title: "Authorization Gate" },
             { num: 4, title: "Scan Mode & Launch" },
           ].map((s) => (
-            <div
+            <button
               key={s.num}
-              className={`rounded border p-2 text-xs transition-colors ${
+              type="button"
+              onClick={() => {
+                setError(null);
+                setStep(s.num);
+              }}
+              className={`text-left rounded border p-2 text-xs transition-colors ${
                 step === s.num
                   ? "border-primary bg-primary/10 text-primary font-bold shadow-xs"
                   : step > s.num
-                  ? "border-border bg-card text-foreground"
-                  : "border-border/60 bg-muted/40 text-muted-foreground"
+                  ? "border-border bg-card text-foreground hover:border-primary/40"
+                  : "border-border/60 bg-muted/40 text-muted-foreground hover:border-border"
               }`}
             >
               <div className="font-mono text-[10px] text-muted-foreground">STEP {s.num}</div>
               <div className="font-medium truncate">{s.title}</div>
-            </div>
+            </button>
           ))}
         </div>
       </div>
 
       {error && (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive flex items-start gap-2">
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive flex items-start gap-2"
+        >
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
           <div>{error}</div>
         </div>
@@ -176,7 +255,10 @@ export default function NewAssessmentWizard() {
             <input
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setError(null);
+                setName(e.target.value);
+              }}
               className="w-full rounded border border-input bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
             />
           </div>
@@ -206,18 +288,21 @@ export default function NewAssessmentWizard() {
                   className="flex flex-col sm:flex-row items-center gap-2 rounded border border-border bg-muted/30 p-2.5"
                 >
                   <select
+                    aria-label="Target type"
                     value={t.type}
-                    onChange={(e) => updateTarget(t.id, { type: e.target.value as any })}
+                    onChange={(e) => updateTarget(t.id, { type: e.target.value as TargetType })}
                     className="rounded border border-input bg-background px-2 py-1.5 text-xs text-foreground font-mono"
                   >
-                    <option value="domain">Domain / Host</option>
-                    <option value="ip">IPv4 Address</option>
-                    <option value="cidr">CIDR Subnet</option>
-                    <option value="url">Web URL</option>
+                    {TARGET_TYPES.map((typeKey) => (
+                      <option key={typeKey} value={typeKey}>
+                        {TARGET_TYPE_LABELS[typeKey]}
+                      </option>
+                    ))}
                   </select>
 
                   <input
                     type="text"
+                    aria-label="Target value"
                     value={t.value}
                     onChange={(e) => updateTarget(t.id, { value: e.target.value })}
                     placeholder="e.g. demo.lab.local, 10.0.4.0/24"
@@ -227,6 +312,7 @@ export default function NewAssessmentWizard() {
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-muted-foreground">Criticality:</span>
                     <select
+                      aria-label="Target criticality"
                       value={t.criticality}
                       onChange={(e) => updateTarget(t.id, { criticality: parseInt(e.target.value, 10) })}
                       className="rounded border border-input bg-background px-2 py-1.5 text-xs text-foreground"
@@ -275,7 +361,10 @@ export default function NewAssessmentWizard() {
 
           <textarea
             value={rulesOfEngagement}
-            onChange={(e) => setRulesOfEngagement(e.target.value)}
+            onChange={(e) => {
+              setError(null);
+              setRulesOfEngagement(e.target.value);
+            }}
             rows={5}
             className="w-full rounded border border-input bg-background p-3 text-xs text-foreground font-mono focus:border-primary focus:outline-none"
           />
@@ -316,7 +405,10 @@ export default function NewAssessmentWizard() {
             <input
               type="text"
               value={authorizationNote}
-              onChange={(e) => setAuthorizationNote(e.target.value)}
+              onChange={(e) => {
+                setError(null);
+                setAuthorizationNote(e.target.value);
+              }}
               placeholder="e.g. Signed contract reference, CISO authorization memo number"
               className="w-full rounded border border-input bg-background px-3 py-2 text-xs text-foreground font-mono focus:border-primary focus:outline-none"
             />
@@ -327,7 +419,10 @@ export default function NewAssessmentWizard() {
               <input
                 type="checkbox"
                 checked={authorizationConfirmed}
-                onChange={(e) => setAuthorizationConfirmed(e.target.checked)}
+                onChange={(e) => {
+                  setError(null);
+                  setAuthorizationConfirmed(e.target.checked);
+                }}
                 className="mt-0.5 h-4 w-4 rounded border-input text-primary"
               />
               <span className="text-xs text-foreground">
@@ -357,43 +452,25 @@ export default function NewAssessmentWizard() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {[
-              {
-                id: "demo",
-                title: "Safe Demo Mode",
-                badge: "DEFAULT / VERCEL",
-                icon: Zap,
-                desc: "Runs simulated realistic enterprise assets, open ports, Log4j/Spring4Shell CVEs, duplicate probes, and false positives for AI triage.",
-              },
-              {
-                id: "passive",
-                title: "Web Passive Scanner",
-                badge: "SAFE LIVE WEB",
-                icon: ShieldCheck,
-                desc: "Non-intrusive live HTTP checks: missing security headers, weak TLS, insecure cookie flags, server banner disclosure. Strictly no port scanning.",
-              },
-              {
-                id: "worker",
-                title: "Real Scanner Worker",
-                badge: "ISOLATED LAB",
-                icon: Server,
-                desc: "Dispatches jobs to external Kali/Docker scanner worker daemon running real Nmap and OWASP ZAP within an authorized lab subnet.",
-              },
-            ].map((opt) => {
+            {ASSESSMENT_MODES.map((modeId) => {
+              const opt = MODE_CARD_META[modeId];
               const Icon = opt.icon;
               return (
                 <div
-                  key={opt.id}
-                  onClick={() => setMode(opt.id as any)}
+                  key={modeId}
+                  onClick={() => {
+                    setError(null);
+                    setMode(modeId);
+                  }}
                   className={`cursor-pointer rounded-lg border p-4 transition-all flex flex-col justify-between ${
-                    mode === opt.id
+                    mode === modeId
                       ? "border-primary bg-primary/10 shadow-xs"
                       : "border-border bg-card hover:border-primary/50"
                   }`}
                 >
                   <div>
                     <div className="flex items-center justify-between mb-2">
-                      <Icon className={`h-5 w-5 ${mode === opt.id ? "text-primary" : "text-muted-foreground"}`} />
+                      <Icon className={`h-5 w-5 ${mode === modeId ? "text-primary" : "text-muted-foreground"}`} />
                       <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
                         {opt.badge}
                       </span>
@@ -401,7 +478,7 @@ export default function NewAssessmentWizard() {
                     <div className="text-xs font-bold text-foreground">{opt.title}</div>
                     <div className="text-[11px] text-muted-foreground mt-1">{opt.desc}</div>
                   </div>
-                  {mode === opt.id && (
+                  {mode === modeId && (
                     <div className="mt-3 text-[11px] font-semibold text-primary flex items-center gap-1 font-mono">
                       <Check className="h-3 w-3" /> Selected Engine
                     </div>
@@ -418,7 +495,10 @@ export default function NewAssessmentWizard() {
         {step > 1 ? (
           <button
             type="button"
-            onClick={() => setStep(step - 1)}
+            onClick={() => {
+              setError(null);
+              setStep(step - 1);
+            }}
             className="flex items-center gap-1.5 rounded border border-border bg-card px-3 py-1.5 text-xs text-foreground hover:bg-muted"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -443,7 +523,7 @@ export default function NewAssessmentWizard() {
         ) : (
           <button
             type="button"
-            disabled={loading || !authorizationConfirmed}
+            disabled={loading}
             onClick={handleSubmit}
             className="flex items-center gap-1.5 rounded bg-primary px-5 py-2 text-xs font-bold text-primary-foreground hover:opacity-90 disabled:opacity-50 shadow-md"
           >

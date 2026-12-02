@@ -11,9 +11,10 @@ import {
   pgEnum,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
+import { ASSESSMENT_MODES, TARGET_TYPES } from "../scope/constants";
 
 export const roleEnum = pgEnum("user_role", ["ADMIN", "ANALYST", "VIEWER"]);
-export const modeEnum = pgEnum("assessment_mode", ["demo", "passive", "worker"]);
+export const modeEnum = pgEnum("assessment_mode", ASSESSMENT_MODES);
 export const assessmentStatusEnum = pgEnum("assessment_status", [
   "DRAFT",
   "SCOPE_VALIDATED",
@@ -27,7 +28,7 @@ export const assessmentStatusEnum = pgEnum("assessment_status", [
   "FAILED",
   "CANCELLED",
 ]);
-export const targetTypeEnum = pgEnum("target_type", ["domain", "ip", "cidr", "url"]);
+export const targetTypeEnum = pgEnum("target_type", TARGET_TYPES);
 export const exposureEnum = pgEnum("asset_exposure", ["internet", "internal"]);
 export const sourceEnum = pgEnum("finding_source", ["nmap", "openvas", "zap", "passive", "demo"]);
 export const severityEnum = pgEnum("finding_severity", ["info", "low", "medium", "high", "critical"]);

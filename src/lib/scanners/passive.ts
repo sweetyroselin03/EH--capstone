@@ -12,8 +12,9 @@ export class WebPassiveScanner implements ScannerAdapter {
 
       // Ensure item is verified and in scope
       await assertInScope(item.value, scope, "passive");
+      if (item.type === "cidr") continue;
 
-      let rawUrl = item.value;
+      let rawUrl = item.value.replace(/^\*\./, "");
       if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
         rawUrl = `https://${rawUrl}`;
       }

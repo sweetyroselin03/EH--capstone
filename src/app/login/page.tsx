@@ -27,9 +27,9 @@ export default function LoginPage() {
       });
 
       if (res?.error) {
-        if (res.error.includes("awaiting admin approval")) {
+        if (res.code === "pending_approval" || res.error.includes("awaiting admin approval")) {
           setError("Your account is awaiting admin approval. Please contact a system administrator.");
-        } else if (res.error.includes("disabled")) {
+        } else if (res.code === "account_disabled" || res.error.includes("disabled")) {
           setError("Your account has been disabled. Please contact an administrator.");
         } else {
           setError("Authentication failed: Invalid security credentials or unauthorized access.");

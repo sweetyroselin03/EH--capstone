@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ShieldAlert,
-  AlertTriangle,
   CheckCircle,
   Clock,
   Server,
@@ -12,7 +11,6 @@ import {
   TrendingUp,
   Activity,
   Layers,
-  Lock,
 } from "lucide-react";
 import {
   PieChart,
@@ -27,22 +25,54 @@ import {
   LineChart,
   Line,
 } from "recharts";
-import { formatStatus, formatSeverity, formatDate } from "@/lib/utils";
+import { formatStatus } from "@/lib/utils";
+
+interface DashboardKPIs {
+  criticalHighCount: number;
+  totalFindings: number;
+  totalActionable: number;
+  discoveredAssets: number;
+  inScopePercent: number;
+  assessmentsCount: number;
+  completedCount: number;
+  resolvedCount: number;
+  resolutionRate: number;
+  mttrHours: number | null;
+}
 
 export default function DashboardPage() {
   const [assessments, setAssessments] = useState<any[]>([]);
+  const [kpis, setKpis] = useState<DashboardKPIs>({
+    criticalHighCount: 0,
+    totalFindings: 0,
+    totalActionable: 0,
+    discoveredAssets: 0,
+    inScopePercent: 0,
+    assessmentsCount: 0,
+    completedCount: 0,
+    resolvedCount: 0,
+    resolutionRate: 0,
+    mttrHours: null,
+  });
+  const [severityData, setSeverityData] = useState<Array<{ name: string; value: number; color: string }>>([]);
+  const [riskRankingData, setRiskRankingData] = useState<Array<{ name: string; score: number; asset: string }>>([]);
+  const [trendData, setTrendData] = useState<Array<{ day: string; findings: number; resolved: number }>>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function loadData() {
       try {
-        const res = await fetch("/api/assessments");
+        const res = await fetch("/api/dashboard");
         const json = await res.json();
         if (json.success && json.data) {
-          setAssessments(json.data);
+          setAssessments(json.data.assessments || []);
+          if (json.data.kpis) setKpis(json.data.kpis);
+          setSeverityData(json.data.severityData || []);
+          setRiskRankingData(json.data.riskRankingData || []);
+          setTrendData(json.data.trendData || []);
         }
       } catch (err) {
-        console.warn("Could not load assessments:", err);
+        console.warn("Could not load dashboard metrics:", err);
       } finally {
         setLoading(false);
       }
@@ -50,31 +80,14 @@ export default function DashboardPage() {
     loadData();
   }, []);
 
-  // Metrics
-  const severityData = [
-    { name: "Critical", value: 3, color: "#ef4444" },
-    { name: "High", value: 7, color: "#f97316" },
-    { name: "Medium", value: 14, color: "#eab308" },
-    { name: "Low", value: 12, color: "#3b82f6" },
-    { name: "Info", value: 6, color: "#6b7280" },
-  ];
-
-  const riskRankingData = [
-    { name: "Spring4Shell RCE", score: 98, asset: "api.ebank" },
-    { name: "OpenSSH regreSSHion", score: 85, asset: "auth.lab" },
-    { name: "PostgreSQL Cleartext", score: 82, asset: "db.staging" },
-    { name: "Redis No-Auth", score: 80, asset: "cache.node" },
-    { name: "Reflected XSS", score: 65, asset: "portal.web" },
-    { name: "Missing HSTS", score: 48, asset: "app.public" },
-  ];
-
-  const trendData = [
-    { day: "Mon", findings: 18, resolved: 4 },
-    { day: "Tue", findings: 24, resolved: 8 },
-    { day: "Wed", findings: 31, resolved: 14 },
-    { day: "Thu", findings: 38, resolved: 22 },
-    { day: "Fri", findings: 42, resolved: 29 },
-  ];
+  const totalSeverityCount = severityData.reduce((sum, s) => sum + (s.value || 0), 0);
+  const nonZeroSeverityData = severityData.filter((s) => s.value > 0);
+  const mttrDisplay =
+    kpis.mttrHours === null || Number.isNaN(kpis.mttrHours)
+      ? "—"
+      : kpis.mttrHours < 0.1
+      ? `${Math.max(1, Math.round(kpis.mttrHours * 60))}m`
+      : `${kpis.mttrHours}h`;
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
@@ -86,7 +99,7 @@ export default function DashboardPage() {
             <span>OPERATIONAL SECURITY CONSOLE</span>
           </h1>
           <p className="text-xs text-muted-foreground mt-1">
-            Autonomous Vulnerability Assessment, Threat Correlation & Remediation Tracking
+            Autonomous Vulnerability Assessment, Threat Correlation &amp; Remediation Tracking
           </p>
         </div>
 
@@ -111,15 +124,19 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-medium">Critical & High Threats</span>
+            <span className="text-xs font-medium">Critical &amp; High Threats</span>
             <ShieldAlert className="h-4 w-4 text-red-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-red-600 dark:text-red-400 font-mono">10</span>
-            <span className="text-xs text-muted-foreground">of 42 total</span>
+            <span className="text-2xl font-bold text-red-600 dark:text-red-400 font-mono">
+              {loading ? "—" : kpis.criticalHighCount}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              of {kpis.totalActionable} actionable
+            </span>
           </div>
           <div className="mt-2 text-[11px] text-muted-foreground">
-            Requires immediate mitigation or approval
+            {kpis.totalFindings} total raw findings (incl. triaged FPs)
           </div>
         </div>
 
@@ -129,11 +146,15 @@ export default function DashboardPage() {
             <Server className="h-4 w-4 text-cyan-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-cyan-600 dark:text-cyan-400 font-mono">14</span>
-            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">100% in scope</span>
+            <span className="text-2xl font-bold text-cyan-600 dark:text-cyan-400 font-mono">
+              {loading ? "—" : kpis.discoveredAssets}
+            </span>
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+              {kpis.inScopePercent}% in scope
+            </span>
           </div>
           <div className="mt-2 text-[11px] text-muted-foreground">
-            Across 3 active subnet environments
+            Across {kpis.assessmentsCount} configured assessment(s)
           </div>
         </div>
 
@@ -143,25 +164,33 @@ export default function DashboardPage() {
             <CheckCircle className="h-4 w-4 text-emerald-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 font-mono">69.0%</span>
-            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">↑ 14% this week</span>
+            <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+              {loading ? "—" : `${kpis.resolutionRate.toFixed(1)}%`}
+            </span>
+            <span className="text-xs text-muted-foreground font-medium">
+              {kpis.resolvedCount} resolved
+            </span>
           </div>
           <div className="mt-2 text-[11px] text-muted-foreground">
-            29 findings verified and resolved
+            Verified via reassessment workflow
           </div>
         </div>
 
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-medium">Mean Time to Remediate</span>
+            <span className="text-xs font-medium">Mean Time to Complete</span>
             <Clock className="h-4 w-4 text-amber-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-amber-600 dark:text-amber-400 font-mono">4.2h</span>
-            <span className="text-xs text-muted-foreground">Autonomous workflow</span>
+            <span className="text-2xl font-bold text-amber-600 dark:text-amber-400 font-mono">
+              {loading ? "—" : mttrDisplay}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {kpis.completedCount} completed
+            </span>
           </div>
           <div className="mt-2 text-[11px] text-muted-foreground">
-            From scan detection to verified fix
+            From scope validation to verified completion
           </div>
         </div>
       </div>
@@ -175,33 +204,39 @@ export default function DashboardPage() {
             <span>Finding Severity Distribution</span>
           </h2>
           <p className="text-xs text-muted-foreground mb-4">Normalized vulnerabilities by CVSS severity tier</p>
-          <div className="h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={severityData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={55}
-                  outerRadius={80}
-                  paddingAngle={4}
-                  dataKey="value"
-                >
-                  {severityData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "hsl(var(--card))",
-                    borderColor: "hsl(var(--border))",
-                    borderRadius: "8px",
-                    fontSize: "12px",
-                    color: "hsl(var(--foreground))",
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
+          <div className="h-52 w-full flex items-center justify-center">
+            {totalSeverityCount > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={nonZeroSeverityData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={55}
+                    outerRadius={80}
+                    paddingAngle={4}
+                    dataKey="value"
+                  >
+                    {nonZeroSeverityData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      borderColor: "hsl(var(--border))",
+                      borderRadius: "8px",
+                      fontSize: "12px",
+                      color: "hsl(var(--foreground))",
+                    }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="text-xs text-muted-foreground font-mono">
+                {loading ? "Loading chart..." : "No findings recorded yet."}
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap justify-center gap-3 mt-2 text-xs">
             {severityData.map((s) => (
@@ -220,56 +255,68 @@ export default function DashboardPage() {
             <span>Top Prioritized Vulnerabilities</span>
           </h2>
           <p className="text-xs text-muted-foreground mb-4">Risk score = f(severity, exposure, asset criticality)</p>
-          <div className="h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={riskRankingData} layout="vertical" margin={{ top: 5, right: 10, left: 20, bottom: 5 }}>
-                <XAxis type="number" domain={[0, 100]} stroke="currentColor" className="text-muted-foreground" fontSize={10} />
-                <YAxis dataKey="name" type="category" stroke="currentColor" className="text-foreground" fontSize={10} width={100} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "hsl(var(--card))",
-                    borderColor: "hsl(var(--border))",
-                    borderRadius: "8px",
-                    fontSize: "12px",
-                    color: "hsl(var(--foreground))",
-                  }}
-                />
-                <Bar dataKey="score" fill="hsl(var(--primary))" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="h-52 w-full flex items-center justify-center">
+            {riskRankingData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={riskRankingData} layout="vertical" margin={{ top: 5, right: 10, left: 20, bottom: 5 }}>
+                  <XAxis type="number" domain={[0, 100]} stroke="currentColor" className="text-muted-foreground" fontSize={10} />
+                  <YAxis dataKey="name" type="category" stroke="currentColor" className="text-foreground" fontSize={10} width={100} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      borderColor: "hsl(var(--border))",
+                      borderRadius: "8px",
+                      fontSize: "12px",
+                      color: "hsl(var(--foreground))",
+                    }}
+                  />
+                  <Bar dataKey="score" fill="hsl(var(--primary))" radius={[0, 4, 4, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="text-xs text-muted-foreground font-mono">
+                {loading ? "Loading chart..." : "No risk-scored vulnerabilities yet."}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Trend Over Time */}
+        {/* Trend Over Assessments */}
         <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
           <h2 className="text-sm font-semibold text-foreground mb-1 flex items-center gap-2">
             <Layers className="h-4 w-4 text-primary" />
             <span>Findings vs. Remediations Trend</span>
           </h2>
-          <p className="text-xs text-muted-foreground mb-4">Cumulative remediation trajectory across sprints</p>
-          <div className="h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trendData} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
-                <XAxis dataKey="day" stroke="currentColor" className="text-muted-foreground" fontSize={11} />
-                <YAxis stroke="currentColor" className="text-muted-foreground" fontSize={11} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "hsl(var(--card))",
-                    borderColor: "hsl(var(--border))",
-                    borderRadius: "8px",
-                    fontSize: "12px",
-                    color: "hsl(var(--foreground))",
-                  }}
-                />
-                <Line type="monotone" dataKey="findings" stroke="#ef4444" strokeWidth={2} name="Total Findings" />
-                <Line type="monotone" dataKey="resolved" stroke="#10b981" strokeWidth={2} name="Remediated" />
-              </LineChart>
-            </ResponsiveContainer>
+          <p className="text-xs text-muted-foreground mb-4">Actionable findings vs. resolved across assessments</p>
+          <div className="h-52 w-full flex items-center justify-center">
+            {trendData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={trendData} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+                  <XAxis dataKey="day" stroke="currentColor" className="text-muted-foreground" fontSize={10} />
+                  <YAxis stroke="currentColor" className="text-muted-foreground" fontSize={11} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      borderColor: "hsl(var(--border))",
+                      borderRadius: "8px",
+                      fontSize: "12px",
+                      color: "hsl(var(--foreground))",
+                    }}
+                  />
+                  <Line type="monotone" dataKey="findings" stroke="#ef4444" strokeWidth={2} name="Actionable Findings" />
+                  <Line type="monotone" dataKey="resolved" stroke="#10b981" strokeWidth={2} name="Resolved" />
+                </LineChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="text-xs text-muted-foreground font-mono">
+                {loading ? "Loading chart..." : "Launch an assessment to populate trend data."}
+              </div>
+            )}
           </div>
           <div className="flex justify-center gap-6 mt-2 text-xs">
             <span className="flex items-center gap-1.5 text-foreground">
               <span className="h-2 w-2 rounded-full bg-red-500" />
-              <span>Total Discovered</span>
+              <span>Total Actionable</span>
             </span>
             <span className="flex items-center gap-1.5 text-foreground">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
@@ -285,7 +332,7 @@ export default function DashboardPage() {
           <div>
             <h2 className="text-sm font-semibold text-foreground flex items-center gap-2">
               <Server className="h-4 w-4 text-primary" />
-              <span>Security Assessments & Workflow State</span>
+              <span>Security Assessments &amp; Workflow State</span>
             </h2>
             <p className="text-xs text-muted-foreground">Current assessments with live state machine progress</p>
           </div>
@@ -345,6 +392,13 @@ export default function DashboardPage() {
                   </tr>
                 );
               })}
+              {!loading && assessments.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-8 text-center text-xs text-muted-foreground">
+                    No assessments created yet. Launch your first assessment from the wizard.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

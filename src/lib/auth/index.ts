@@ -1,7 +1,16 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
+
+class AccountPendingError extends CredentialsSignin {
+  code = "pending_approval";
+}
+
+class AccountDisabledError extends CredentialsSignin {
+  code = "account_disabled";
+}
 import bcrypt from "bcryptjs";
 import { db, schema } from "../db";
+import { getMemoryStore } from "../db/memory-store";
 import { eq } from "drizzle-orm";
 
 export function hashPassword(password: string): string {
@@ -13,6 +22,7 @@ export function comparePassword(password: string, hash: string): boolean {
 }
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
+  trustHost: true,
   providers: [
     Credentials({
       name: "Credentials",
@@ -52,7 +62,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           };
         }
 
-        // Query database users
+        // Query database users or in-memory store fallback
         try {
           if (process.env.DATABASE_URL) {
             const userResults = await db
@@ -66,10 +76,10 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
               const isValid = comparePassword(password, u.passwordHash);
               if (isValid) {
                 if (u.status === "PENDING_APPROVAL") {
-                  throw new Error("Your account is awaiting admin approval.");
+                  throw new AccountPendingError();
                 }
                 if (u.status === "DISABLED") {
-                  throw new Error("Your account has been disabled. Please contact an administrator.");
+                  throw new AccountDisabledError();
                 }
 
                 return {
@@ -81,8 +91,30 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                 };
               }
             }
+          } else {
+            const memUser = getMemoryStore().users.find(
+              (u) => u.email.toLowerCase() === email && u.passwordHash
+            );
+            if (memUser && comparePassword(password, memUser.passwordHash)) {
+              if (memUser.status === "PENDING_APPROVAL") {
+                throw new AccountPendingError();
+              }
+              if (memUser.status === "DISABLED") {
+                throw new AccountDisabledError();
+              }
+              return {
+                id: memUser.id,
+                name: memUser.name,
+                email: memUser.email,
+                role: memUser.role,
+                status: memUser.status,
+              };
+            }
           }
         } catch (err: any) {
+          if (err instanceof CredentialsSignin) {
+            throw err;
+          }
           if (
             err.message?.includes("awaiting admin approval") ||
             err.message?.includes("disabled")
